@@ -35,6 +35,14 @@ export function useUpdate(): UpdateState {
   return s;
 }
 
+/** Readable reasons for the updater's errors. */
+function explain(msg: string, url: string) {
+  if (/valid release JSON/i.test(msg))
+    return `Không đọc được ${url}: chưa có bản phát hành nào (Release trên GitHub chưa tạo hoặc thiếu file latest.json), hoặc file đó không hợp lệ.`;
+  if (/signature/i.test(msg)) return "Chữ ký bản cập nhật không khớp: bản này không do khoá ký của AoDesk tạo ra.";
+  return msg;
+}
+
 export async function checkForUpdate(quiet = false) {
   const url = updateUrlOf(getSettings());
   set({ kind: "checking" });
@@ -43,7 +51,7 @@ export async function checkForUpdate(quiet = false) {
     set(info ? { kind: "available", info } : { kind: "latest" });
   } catch (e) {
     // A start-up check that fails (offline…) stays silent.
-    set(quiet ? { kind: "idle" } : { kind: "error", message: String(e) });
+    set(quiet ? { kind: "idle" } : { kind: "error", message: explain(String(e), url) });
   }
 }
 
