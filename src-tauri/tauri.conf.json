@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AoDesk",
+  "version": "0.3.1",
+  "identifier": "com.aotun.app",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AoDesk",
+        "width": 1100,
+        "height": 700,
+        "minWidth": 760,
+        "minHeight": 480,
+        "visible": false,
+        "theme": "Dark",
+        "backgroundColor": "#0d1016"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "AoDesk",
+    "category": "DeveloperTool",
+    "shortDescription": "AoDesk: SSH, SFTP, tunnel và API client",
+    "longDescription": "AoDesk (AnyOne Desk): terminal SSH nhiều tab, SFTP, quản lý SSH tunnel chạy nền dưới khay hệ thống và gọi API như Postman.",
+    "windows": {
+      "nsis": {
+        "languages": [
+          "Vietnamese",
+          "English"
+        ],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "upgradeCode": "{E64E1728-43B2-5E7F-A5F0-68F1F6E6BF3E}"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzODJBNkFGOTJFMjI0QTAKUldTZ0pPS1NyNmFDSThqRlNFbmc3ci9NTGRkdURTZGx0RCtPZCtYQTZ6bjUwVkhJUDBock5pWk4K",
+      "endpoints": [],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
