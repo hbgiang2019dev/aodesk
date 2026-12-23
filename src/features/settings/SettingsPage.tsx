@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { getSettings, saveSettings, useSettings } from "../../lib/settings";
+import { DEFAULT_UPDATE_URL, getSettings, saveSettings, useSettings } from "../../lib/settings";
 import { FONT_CHOICES, TERM_THEMES, termTheme } from "../terminal/termThemes";
 import { api } from "../../lib/api";
 import { getVersion } from "@tauri-apps/api/app";
@@ -85,10 +85,10 @@ export default function SettingsPage() {
         )}
         {upd.kind === "error" && <div className="alert small">{upd.message}</div>}
         <label className="field">
-          <span>Địa chỉ kiểm tra cập nhật (file latest.json, https)</span>
+          <span>Địa chỉ kiểm tra cập nhật (file latest.json, https · để trống: bản chính thức trên GitHub)</span>
           <input
             value={s.updateUrl}
-            placeholder="vd: https://github.com/<tài khoản>/<repo>/releases/latest/download/latest.json"
+            placeholder={DEFAULT_UPDATE_URL}
             onChange={(e) => saveSettings({ updateUrl: e.target.value })}
           />
         </label>

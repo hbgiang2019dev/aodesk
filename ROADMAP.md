@@ -55,6 +55,7 @@ Danh sách ghi lại ngày 2026-12-22. Đánh dấu [x] khi xong.
 ## 8. Phát hành
 - [x] Tự cập nhật (Tauri updater): `pnpm release <base-url> "ghi chú"` tạo bộ cài đã ký + latest.json trong release/<version>/
 - [x] Trang Giới thiệu (phiên bản, kiểm tra cập nhật) trong Cài đặt
+- [x] Phát hành qua GitHub Releases (https://github.com/hbgiang2019dev/aodesk): app tự kiểm tra `releases/latest/download/latest.json` khi địa chỉ trong Cài đặt để trống
 - [ ] Giao diện sáng
 - [ ] Tiếng Anh (cần tách toàn bộ chữ trong giao diện ra file ngôn ngữ)
 - [ ] Cho phép địa chỉ cập nhật http:// trong mạng nội bộ (hiện chỉ https)

@@ -17,7 +17,12 @@ Kiểm tra: `pnpm build` (TypeScript + Vite), `cd src-tauri && cargo test --lib`
 pnpm release <địa-chỉ-chứa-file> "ghi chú phiên bản"   # build, ký, tạo release/<version>/ và latest.json
 ```
 
-Xem chi tiết ở đầu `scripts/release.mjs`. Khoá ký nằm ngoài repo: `~/.tauri/aodesk-updater.key`.
+Bản chính thức phát hành ở https://github.com/hbgiang2019dev/aodesk/releases. Mỗi bản:
+1. Tăng `version` trong `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `package.json`.
+2. `pnpm release https://github.com/hbgiang2019dev/aodesk/releases/download/v<version> "ghi chú"`
+3. Tạo Release tag `v<version>` trên GitHub, đính kèm mọi file trong `release/<version>/` (msi, setup.exe, .sig, latest.json).
+
+App đã cài tự tìm `https://github.com/hbgiang2019dev/aodesk/releases/latest/download/latest.json`. Xem chi tiết ở đầu `scripts/release.mjs`. Khoá ký nằm ngoài repo: `~/.tauri/aodesk-updater.key`.
 
 ## Cấu trúc thư mục
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { getSettings } from "./settings";
+import { getSettings, updateUrlOf } from "./settings";
 
 export interface UpdateInfo {
   version: string;
@@ -36,11 +36,7 @@ export function useUpdate(): UpdateState {
 }
 
 export async function checkForUpdate(quiet = false) {
-  const url = getSettings().updateUrl.trim();
-  if (!url) {
-    if (!quiet) set({ kind: "error", message: "Chưa đặt địa chỉ kiểm tra cập nhật." });
-    return;
-  }
+  const url = updateUrlOf(getSettings());
   set({ kind: "checking" });
   try {
     const info = await api.updateCheck(url);
@@ -57,7 +53,7 @@ export async function installUpdate() {
     set({ kind: "installing", ...e.payload }),
   );
   try {
-    await api.updateInstall(getSettings().updateUrl.trim()); // restarts the app when done
+    await api.updateInstall(updateUrlOf(getSettings())); // restarts the app when done
   } catch (e) {
     set({ kind: "error", message: String(e) });
   } finally {

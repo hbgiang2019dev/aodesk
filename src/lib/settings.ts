@@ -45,6 +45,12 @@ export interface Settings {
   updateAutoCheck: boolean;
 }
 
+/** Where releases are published (GitHub Releases of the AoDesk repo). */
+export const DEFAULT_UPDATE_URL = "https://github.com/hbgiang2019dev/aodesk/releases/latest/download/latest.json";
+
+/** The update manifest address: the one set in Settings, else the official one. */
+export const updateUrlOf = (s: Settings) => s.updateUrl.trim() || DEFAULT_UPDATE_URL;
+
 const KEY = "aotun.settings";
 export const SETTINGS_EVENT = "aotun-settings";
 const DEFAULTS: Settings = {

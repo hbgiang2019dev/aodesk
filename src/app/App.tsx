@@ -29,7 +29,7 @@ function App() {
   const upd = useUpdate();
   useEffect(() => {
     const s = getSettings();
-    if (s.updateAutoCheck && s.updateUrl.trim()) {
+    if (s.updateAutoCheck) {
       const t = window.setTimeout(() => checkForUpdate(true), 5000);
       return () => window.clearTimeout(t);
     }
