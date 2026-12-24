@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AoDesk",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "identifier": "com.aotun.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -19,7 +19,6 @@
         "minWidth": 760,
         "minHeight": 480,
         "visible": false,
-        "theme": "Dark",
         "backgroundColor": "#0d1016"
       }
     ],
@@ -61,6 +60,7 @@
   "plugins": {
     "updater": {
       "requireSignedVersion": true,
+      "dangerousInsecureTransportProtocol": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzODJBNkFGOTJFMjI0QTAKUldTZ0pPS1NyNmFDSThqRlNFbmc3ci9NTGRkdURTZGx0RCtPZCtYQTZ6bjUwVkhJUDBock5pWk4K",
       "endpoints": [],
       "windows": {

@@ -56,6 +56,9 @@ fn session(
         jump_session: None,
         tunnels: Vec::new(),
         color: None,
+        protocol: None,
+        rdp_fullscreen: false,
+        serial_params: None,
     }
 }
 

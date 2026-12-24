@@ -7,6 +7,8 @@ export interface TermTheme {
 }
 
 export const TERM_THEMES: TermTheme[] = [
+  // Resolved by termTheme(): AoDesk dark or light, like the app.
+  { id: "auto", label: "Theo giao diện app (AoDesk tối / sáng)", theme: {} },
   {
     id: "aodesk",
     label: "AoDesk (tối)",
@@ -54,16 +56,19 @@ export const TERM_THEMES: TermTheme[] = [
   },
   {
     id: "light",
-    label: "Sáng",
+    label: "AoDesk (sáng)",
     theme: {
-      background: "#fbfbfd", foreground: "#24292f", cursor: "#3b5bdb", cursorAccent: "#ffffff", selectionBackground: "#3b5bdb33",
+      background: "#fbfbfd", foreground: "#1f2533", cursor: "#4263eb", cursorAccent: "#ffffff", selectionBackground: "#4263eb33",
       black: "#24292f", red: "#cf222e", green: "#116329", yellow: "#9a6700", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
       brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#1a7f37", brightYellow: "#7d4e00", brightBlue: "#218bff", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#8c959f",
     },
   },
 ];
 
-export const termTheme = (id: string) => (TERM_THEMES.find((t) => t.id === id) ?? TERM_THEMES[0]).theme;
+export function termTheme(id: string) {
+  if (id === "auto") id = document.documentElement.dataset.theme === "light" ? "light" : "aodesk";
+  return (TERM_THEMES.find((t) => t.id === id && id !== "auto") ?? TERM_THEMES[1]).theme;
+}
 
 export const FONT_CHOICES = [
   { label: "Cascadia Mono", value: '"Cascadia Mono", Consolas, monospace' },

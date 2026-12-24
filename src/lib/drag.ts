@@ -9,6 +9,8 @@ export function startPointerDrag(
     selector: string;
     accept: (el: HTMLElement) => string | null;
     onDrop: (value: string) => void;
+    /** Pointer left the window while dragging (e.g. towards Explorer): the in-app drag ends. */
+    onLeaveWindow?: () => void;
   },
 ) {
   if (e.button !== 0) return;
@@ -37,18 +39,32 @@ export function startPointerDrag(
       document.body.appendChild(ghost);
       document.body.classList.add("dragging-tab");
     }
+    const outside = ev.clientX < 0 || ev.clientY < 0 || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight;
+    if (outside && opts.onLeaveWindow) {
+      const leave = opts.onLeaveWindow;
+      window.removeEventListener("pointerup", up);
+      setHover(null);
+      finish();
+      leave();
+      return;
+    }
     ghost.style.left = `${ev.clientX + 14}px`;
     ghost.style.top = `${ev.clientY + 10}px`;
     const under = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
     setHover(under?.closest<HTMLElement>(opts.selector) ?? null);
   };
 
-  const up = () => {
+  const finish = () => {
     window.removeEventListener("pointermove", move);
+    ghost?.remove();
+    ghost = null;
+    document.body.classList.remove("dragging-tab");
+  };
+
+  const up = () => {
     const dropped = ghost && hover ? value : null;
     setHover(null);
-    ghost?.remove();
-    document.body.classList.remove("dragging-tab");
+    finish();
     if (dropped !== null) opts.onDrop(dropped);
   };
 

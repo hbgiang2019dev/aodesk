@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../../ui/Icon";
 import { confirmDialog } from "../../ui/Confirm";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -8,7 +8,13 @@ import { api, SftpEntry } from "../../lib/api";
 import { ask } from "../../ui/Prompt";
 import { openMenu } from "../../ui/ContextMenu";
 import RemoteEditor from "./RemoteEditor";
-import { getSettings } from "../../lib/settings";
+import ImagePreview, { IMAGE_EXT } from "./ImagePreview";
+import CompareDialog from "./CompareDialog";
+import { openMenu as openBookmarkMenu } from "../../ui/ContextMenu";
+import { getSettings, saveSettings, Settings, useSettings } from "../../lib/settings";
+import TransferQueue from "./TransferQueue";
+import ChmodDialog from "./ChmodDialog";
+import { enqueue, Job, resolveConflicts } from "./transfers";
 import { useMultiSelect } from "../../lib/selection";
 import { formatSize, formatTime, joinLocal, startFileDrag } from "../../lib/files";
 import { clipDone, copyRemote, currentClip, cutPaths, freeName, onClipChange, baseName } from "./fileClipboard";
@@ -31,6 +37,8 @@ interface Props {
   localDir?: string;
   onLocalChanged: () => void;
   register: (tabId: string, api: SftpPanelApi | null) => void;
+  /** Bookmarks are kept per saved session. */
+  bookmarkKey?: string;
 }
 
 function join(dir: string, name: string) {
@@ -42,6 +50,29 @@ function parent(path: string) {
   return path.replace(/\/[^/]*\/?$/, "") || "/";
 }
 
+type SortKey = Settings["sftpSort"]["key"];
+
+/** Folders first, then by the chosen column (name as tie-breaker). */
+function sortEntries(list: SftpEntry[], sort: Settings["sftpSort"]) {
+  const byName = (a: SftpEntry, b: SftpEntry) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  const key: Record<SortKey, (a: SftpEntry, b: SftpEntry) => number> = {
+    name: byName,
+    size: (a, b) => a.size - b.size,
+    mtime: (a, b) => (a.mtime ?? 0) - (b.mtime ?? 0),
+    perm: (a, b) => ((a.permissions ?? 0) & 0o777) - ((b.permissions ?? 0) & 0o777),
+  };
+  const dir = sort.desc ? -1 : 1;
+  return [...list].sort((a, b) => Number(b.isDir) - Number(a.isDir) || dir * key[sort.key](a, b) || byName(a, b));
+}
+
+/** Summary of finished transfers for the status line. */
+function summary(jobs: Job[], verb: string) {
+  const ok = jobs.filter((j) => j.status === "done");
+  const bad = jobs.filter((j) => j.status === "error");
+  const files = ok.reduce((n, j) => n + Math.max(1, j.filesDone), 0);
+  return `${verb} ${files} file${bad.length ? ` · ${bad.length} mục lỗi (xem danh sách truyền file)` : ""}`;
+}
+
 function formatPerms(mode?: number | null) {
   if (mode == null) return "";
   const chars = "rwxrwxrwx";
@@ -50,11 +81,29 @@ function formatPerms(mode?: number | null) {
   return s;
 }
 
-export default function SftpPanel({ tabId, visible, initialPath, follow, localDir, onLocalChanged, register }: Props) {
+export default function SftpPanel({ tabId, visible, initialPath, follow, localDir, onLocalChanged, register, bookmarkKey }: Props) {
   const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [comparing, setComparing] = useState(false);
+  // Bookmarked folders, per saved session.
+  const bmKey = `aodesk.sftp.bookmarks.${bookmarkKey ?? "_"}`;
+  const [bookmarks, setBookmarks] = useState<string[]>(() => JSON.parse(localStorage.getItem(bmKey) ?? "[]"));
+  const saveBookmarks = (list: string[]) => {
+    setBookmarks(list);
+    localStorage.setItem(bmKey, JSON.stringify(list));
+  };
   const [input, setInput] = useState("");
   const [entries, setEntries] = useState<SftpEntry[]>([]);
-  const { selected, click: clickRow, only, clear, all, cursor, nav } = useMultiSelect(entries.map((e) => e.name));
+  const settings = useSettings();
+  const shown = useMemo(
+    () => sortEntries(settings.sftpShowHidden ? entries : entries.filter((e) => !e.name.startsWith(".")), settings.sftpSort),
+    [entries, settings.sftpShowHidden, settings.sftpSort],
+  );
+  const { selected, click: clickRow, only, clear, all, cursor, nav } = useMultiSelect(shown.map((e) => e.name));
+  const [chmodFor, setChmodFor] = useState<SftpEntry[] | null>(null);
+  const sortBy = (key: SortKey) =>
+    saveSettings({ sftpSort: { key, desc: settings.sftpSort.key === key ? !settings.sftpSort.desc : key !== "name" } });
+  const arrow = (key: SortKey) => (settings.sftpSort.key === key ? (settings.sftpSort.desc ? " ▼" : " ▲") : "");
   const listRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   // Back / forward history (Alt+← / Alt+→).
@@ -122,16 +171,6 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
     if (!c) return flash("Clipboard không có file nào");
     const taken = new Set(entries.map((e) => e.name));
     if (c.kind === "local") {
-      const clash = c.paths.map(baseName).filter((n) => taken.has(n));
-      if (clash.length) {
-        const ok = await confirmDialog({
-          title: `Ghi đè ${clash.length} mục đã có?`,
-          message: clash.slice(0, 6).map((n) => "• " + n).join("\n") + (clash.length > 6 ? `\n… và ${clash.length - 6} mục khác` : ""),
-          okText: "Ghi đè",
-          danger: true,
-        });
-        if (!ok) return;
-      }
       await upload(c.paths);
       if (c.cut) flash("Đã tải lên (file trên máy được giữ lại; cắt giữa máy và server là sao chép)");
       return;
@@ -188,25 +227,31 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followPath]);
 
+  /** Uploads files and/or folders (recursively) into `dir` (default: the current folder), through the queue. */
   async function upload(paths: string[], dir = path) {
     if (!paths.length) return;
-    const base = (p: string) => p.split(/[\\/]/).pop();
-    let total = 0;
-    // Per-file progress, mostly useful for folders.
-    const un = await listen<{ id: string; file: string; done: number }>("sftp-progress", (e) => {
-      if (e.payload.id === tabId) setBusy(`Đang tải lên (${total + e.payload.done + 1}) ${e.payload.file}`);
-    });
+    setError("");
+    let taken: Set<string>;
+    let remoteDirs = new Set<string>();
     try {
-      await task(`Đang tải lên ${paths.length} mục…`, async () => {
-        for (const [i, p] of paths.entries()) {
-          setBusy(`Đang tải lên (${i + 1}/${paths.length}) ${base(p)}`);
-          total += await api.sftpUpload(tabId, p, dir);
-        }
-      });
-    } finally {
-      un();
+      const list = dir === path ? entries : (await api.sftpList(tabId, dir)).entries;
+      taken = new Set(list.map((e) => e.name));
+      remoteDirs = new Set(list.filter((e) => e.isDir).map((e) => e.name));
+    } catch (e) {
+      return setError(String(e));
     }
-    if (total > 1) flash(`Đã tải lên ${total} file`);
+    const names = paths.map((p) => baseName(p));
+    const plan = await resolveConflicts(names, taken, (n) => remoteDirs.has(n));
+    if (!plan) return;
+    const items = paths.flatMap((p, i) => {
+      const to = plan.get(names[i]);
+      return to ? [{ src: p, dest: join(dir, to.name), name: to.name, skipExisting: to.skipExisting }] : [];
+    });
+    if (!items.length) return flash("Không có gì để tải lên");
+    flash(`Đã thêm ${items.length} mục vào hàng đợi tải lên`);
+    const jobs = await enqueue(tabId, true, items);
+    if (pathRef.current === dir) load(dir);
+    flash(summary(jobs, "Đã tải lên"));
   }
 
   const [notice, setNotice] = useState("");
@@ -219,6 +264,8 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
   // onto a folder row uploads into that folder.
   const uploadRef = useRef(upload);
   uploadRef.current = upload;
+  const downloadRef = useRef(download);
+  downloadRef.current = download;
   const pathRef = useRef(path);
   pathRef.current = path;
   useEffect(() => {
@@ -249,13 +296,12 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
   useEffect(() => {
     register(tabId, {
       upload: (paths) => uploadRef.current(paths),
-      downloadTo: async (dir, names, dest, taken) => {
-        const t = new Set(taken);
-        for (const n of names) {
-          const to = freeName(n, t, true);
-          t.add(to);
-          await api.sftpDownload(tabId, join(dir, n), joinLocal(dest, to));
-        }
+      downloadTo: async (dir, names, dest) => {
+        await downloadRef.current(
+          names.map((n) => ({ name: n, isDir: false, isLink: false, size: 0 })),
+          dir,
+          dest,
+        );
       },
     });
     return () => register(tabId, null);
@@ -267,39 +313,63 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
   }
 
   /** Downloads files/folders into the local panel's folder (or asks where, when it shows the drive list). */
-  async function download(list: SftpEntry[]) {
+  async function download(list: SftpEntry[], dir = path, intoDir?: string) {
     if (!list.length) return;
-    let destDir = localDir;
-    let single: string | null = null;
+    let destDir = intoDir ?? localDir;
     if (!destDir) {
       if (list.length === 1 && !list[0].isDir) {
-        single = await save({ defaultPath: list[0].name, title: "Lưu file" });
+        const single = await save({ defaultPath: list[0].name, title: "Lưu file" });
         if (!single) return;
-      } else {
-        const picked = await open({ directory: true, multiple: false, title: "Chọn thư mục để lưu" });
-        if (typeof picked !== "string") return;
-        destDir = picked;
+        const jobs = await enqueue(tabId, false, [{ src: join(dir, list[0].name), dest: single, name: baseName(single) }]);
+        flash(summary(jobs, "Đã tải xuống"));
+        return;
       }
+      const picked = await open({ directory: true, multiple: false, title: "Chọn thư mục để lưu" });
+      if (typeof picked !== "string") return;
+      destDir = picked;
     }
-    let total = 0;
-    const un = await listen<{ id: string; file: string; done: number }>("sftp-progress", (e) => {
-      if (e.payload.id === tabId) setBusy(`Đang tải xuống (${total + e.payload.done + 1}) ${e.payload.file}`);
-    });
+    let local: { name: string; isDir: boolean }[] = [];
     try {
-      await task(
-        `Đang tải xuống ${list.length} mục…`,
-        async () => {
-          for (const e of list) {
-            total += await api.sftpDownload(tabId, join(path, e.name), single ?? joinLocal(destDir!, e.name));
-          }
-        },
-        false,
-      );
-    } finally {
-      un();
+      local = (await api.localList(destDir)).entries;
+    } catch {
+      /* folder not readable: no conflict check */
     }
-    if (total > 1) flash(`Đã tải xuống ${total} file`);
+    const plan = await resolveConflicts(
+      list.map((e) => e.name),
+      new Set(local.map((e) => e.name)),
+      (n) => local.some((e) => e.name === n && e.isDir),
+    );
+    if (!plan) return;
+    const items = list.flatMap((e) => {
+      const to = plan.get(e.name);
+      return to ? [{ src: join(dir, e.name), dest: joinLocal(destDir!, to.name), name: to.name, skipExisting: to.skipExisting }] : [];
+    });
+    if (!items.length) return;
+    flash(`Đã thêm ${items.length} mục vào hàng đợi tải xuống`);
+    const jobs = await enqueue(tabId, false, items);
+    flash(summary(jobs, "Đã tải xuống"));
     onLocalChanged();
+  }
+
+  /** Dragged out of the window: download to a temp folder, then let Windows drop the files. */
+  async function dragOut(list: SftpEntry[]) {
+    const tmp = await api.dragTempDir();
+    const dirSize = list.some((e) => e.isDir);
+    const bytes = list.reduce((n, e) => n + (e.isDir ? 0 : e.size), 0);
+    flash(dirSize || bytes > 20e6 ? "Đang tải về để kéo ra ngoài… giữ chuột tới khi biểu tượng kéo hiện ra" : "Đang chuẩn bị kéo ra ngoài…");
+    const jobs = await enqueue(
+      tabId,
+      false,
+      list.map((e) => ({ src: join(path, e.name), dest: joinLocal(tmp, e.name), name: e.name })),
+    );
+    const ok = jobs.filter((j) => j.status === "done").map((j) => j.dest);
+    if (!ok.length) return setError("Không tải được file để kéo ra ngoài");
+    try {
+      await api.startFileDrag(ok);
+      flash("");
+    } catch (e) {
+      setError(String(e));
+    }
   }
 
   /** Opens a file in a Windows app; AoDesk uploads it back whenever it is saved there. */
@@ -311,6 +381,7 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
 
   function openFile(entry: SftpEntry) {
     if (entry.isDir) return load(join(path, entry.name));
+    if (IMAGE_EXT.test(entry.name)) return setPreview(join(path, entry.name));
     const action = getSettings().sftpDoubleClick;
     if (action === "edit") setEditing(join(path, entry.name));
     else if (action === "external") openExternal(entry);
@@ -347,6 +418,7 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
         { label: "Copy (Ctrl+C)", onClick: () => copySelection(false), separator: true },
         { label: "Cắt (Ctrl+X)", onClick: () => copySelection(true) },
         { label: "Copy các đường dẫn", onClick: () => navigator.clipboard.writeText(list.map((x) => join(path, x.name)).join("\n")) },
+        { label: "Quyền truy cập (chmod)…", onClick: () => setChmodFor(list), separator: true },
         { label: `Xoá ${list.length} mục`, onClick: () => remove(list), danger: true, separator: true },
       ]);
     }
@@ -359,9 +431,11 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
           { label: "Cắt (Ctrl+X)", onClick: () => copyRemote(tabId, path, [e.name], true) },
           { label: "Dán vào đây (Ctrl+V)", onClick: paste },
           { label: "Copy đường dẫn (Ctrl+Shift+C)", onClick: () => navigator.clipboard.writeText(join(path, e.name)) },
+          { label: `Quyền truy cập (chmod) · ${formatPerms(e.permissions) || "?"}`, onClick: () => setChmodFor([e]), separator: true },
           { label: "Xoá", onClick: () => remove([e]), danger: true, separator: true },
         ]
       : [
+          ...(IMAGE_EXT.test(e.name) ? [{ label: "Xem ảnh", onClick: () => setPreview(join(path, e.name)) }] : []),
           { label: "Sửa trong AoDesk", onClick: () => setEditing(join(path, e.name)) },
           { label: "Mở bằng ứng dụng mặc định", onClick: () => openExternal(e) },
           { label: "Mở bằng…", onClick: () => openExternal(e, true) },
@@ -371,6 +445,7 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
           { label: "Cắt (Ctrl+X)", onClick: () => copyRemote(tabId, path, [e.name], true) },
           { label: "Dán vào đây (Ctrl+V)", onClick: paste },
           { label: "Copy đường dẫn (Ctrl+Shift+C)", onClick: () => navigator.clipboard.writeText(join(path, e.name)) },
+          { label: `Quyền truy cập (chmod) · ${formatPerms(e.permissions) || "?"}`, onClick: () => setChmodFor([e]), separator: true },
           { label: "Xoá", onClick: () => remove([e]), danger: true, separator: true },
         ];
     openMenu(ev, items);
@@ -407,7 +482,7 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
     });
   }
 
-  const chosen = entries.filter((e) => selected.has(e.name));
+  const chosen = shown.filter((e) => selected.has(e.name));
   /** The selected entry when exactly one is selected. */
   const sel = chosen.length === 1 ? chosen[0] : undefined;
 
@@ -451,6 +526,21 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
         <button className="icon-btn" title="Thư mục cha" onClick={() => load(parent(path))}><Icon name="arrowUp" size={15} /></button>
         <button className="icon-btn" title="Tải lại" onClick={() => load(path)}><Icon name="refresh" size={15} /></button>
         <button className="icon-btn" title="Thư mục home" onClick={() => load()}><Icon name="home" size={15} /></button>
+        <button
+          className={"icon-btn" + (bookmarks.includes(path) ? " active" : "")}
+          title="Thư mục đánh dấu"
+          onClick={(ev) =>
+            openBookmarkMenu(ev, [
+              bookmarks.includes(path)
+                ? { label: "★ Bỏ đánh dấu thư mục này", onClick: () => saveBookmarks(bookmarks.filter((b) => b !== path)) }
+                : { label: "☆ Đánh dấu thư mục này", onClick: () => saveBookmarks([...bookmarks, path].sort()) },
+              ...bookmarks.map((b, i) => ({ label: b, separator: i === 0, onClick: () => load(b) })),
+            ])
+          }
+        >
+          {bookmarks.includes(path) ? "★" : "☆"}
+        </button>
+        <button className="icon-btn" title="So sánh / đồng bộ với thư mục đang mở ở This PC" disabled={!localDir} onClick={() => setComparing(true)}>⇄</button>
         <span className="tb-sep" />
         <button className="icon-btn" title="Tải file lên" onClick={() => pickUpload(false)}><Icon name="upload" size={15} /></button>
         <button className="icon-btn" title="Tải cả thư mục lên" onClick={() => pickUpload(true)}><Icon name="folderUp" size={15} /></button>
@@ -460,11 +550,26 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
         <button className="icon-btn" title="Sửa file trong AoDesk" disabled={!sel || sel.isDir} onClick={() => sel && setEditing(join(path, sel.name))}><Icon name="fileEdit" size={15} /></button>
         <button className="icon-btn" title="Mở bằng ứng dụng mặc định (lưu là tự tải lên)" disabled={!sel || sel.isDir} onClick={() => sel && openExternal(sel)}><Icon name="external" size={15} /></button>
         <button className="icon-btn" title="Đổi tên (F2)" disabled={!sel} onClick={() => sel && rename(sel)}><Icon name="pencil" size={15} /></button>
+        <button className="icon-btn" title="Quyền truy cập (chmod)" disabled={!chosen.length} onClick={() => setChmodFor(chosen)}><Icon name="lock" size={15} /></button>
+        <button
+          className={"icon-btn" + (settings.sftpShowHidden ? "" : " active")}
+          title={settings.sftpShowHidden ? "Đang hiện file ẩn (tên bắt đầu bằng dấu chấm) · bấm để ẩn" : "Đang ẩn file ẩn · bấm để hiện"}
+          onClick={() => saveSettings({ sftpShowHidden: !settings.sftpShowHidden })}
+        >
+          <Icon name={settings.sftpShowHidden ? "eye" : "eyeOff"} size={15} />
+        </button>
         <button className="icon-btn danger" title="Xoá (Delete)" disabled={!chosen.length} onClick={() => remove(chosen)}><Icon name="trash" size={15} /></button>
       </div>
 
       {error && <div className="alert small">{error}</div>}
 
+      <div className="sftp-cols">
+        <button className="col-name" onClick={() => sortBy("name")}>Tên{arrow("name")}</button>
+        <button className="col-size" onClick={() => sortBy("size")}>Kích thước{arrow("size")}</button>
+        <button className="col-time" onClick={() => sortBy("mtime")}>Sửa lúc{arrow("mtime")}</button>
+        <button className="col-perm" onClick={() => sortBy("perm")}>Quyền{arrow("perm")}</button>
+        <span className="col-owner">Chủ</span>
+      </div>
       <div
         className="sftp-list"
         tabIndex={0}
@@ -522,7 +627,7 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
           ]);
         }}
       >
-        {entries.map((e) => (
+        {shown.map((e) => (
           <div
             key={e.name}
             data-name={e.name}
@@ -540,18 +645,23 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
               // Dragging a selected row drags the whole selection.
               const list = selected.has(e.name) ? chosen : [e];
               const label = list.length > 1 ? `${list.length} mục` : e.name;
-              startFileDrag(ev, "remote", label, () => download(list));
+              startFileDrag(ev, "remote", label, () => download(list), () => dragOut(list));
             }}
             onDoubleClick={() => openFile(e)}
             onContextMenu={(ev) => rowMenu(ev, e)}
-            title={`${formatPerms(e.permissions)}  ${formatTime(e.mtime)}`}
+            title={`${e.name}\n${formatPerms(e.permissions)}${e.owner ? `  ${e.owner}` : ""}  ${formatTime(e.mtime)}`}
           >
             <Icon name={e.isDir ? "folder" : e.isLink ? "link" : "file"} size={15} className={"sftp-icon" + (e.isDir ? " is-dir" : "")} />
             <span className="sftp-name">{e.name}</span>
-            <span className="sftp-size">{e.isDir ? "" : formatSize(e.size)}</span>
+            <span className="sftp-size col-size">{e.isDir ? "" : formatSize(e.size)}</span>
+            <span className="col-time">{formatTime(e.mtime)}</span>
+            <span className="col-perm">{formatPerms(e.permissions)}</span>
+            <span className="col-owner">{e.owner ?? ""}</span>
           </div>
         ))}
-        {!busy && !error && entries.length === 0 && <div className="sftp-empty">Thư mục trống</div>}
+        {!busy && !error && shown.length === 0 && (
+          <div className="sftp-empty">{entries.length ? `Chỉ có file ẩn (${entries.length}) · bấm biểu tượng con mắt để hiện` : "Thư mục trống"}</div>
+        )}
       </div>
 
       {follow?.error && (
@@ -567,6 +677,14 @@ export default function SftpPanel({ tabId, visible, initialPath, follow, localDi
           (dropAt !== null
             ? `Thả để tải lên ${dropAt ? join(path, dropAt) : path}`
             : "Kéo file/thư mục từ Explorer vào đây (hoặc vào một thư mục) để tải lên")}</div>
+      <TransferQueue tabId={tabId} />
+      {chmodFor && (
+        <ChmodDialog tabId={tabId} dir={path} entries={chmodFor} join={join} onClose={() => setChmodFor(null)} onDone={(m) => (flash(m), load(path))} />
+      )}
+      {preview && <ImagePreview tabId={tabId} path={preview} onClose={() => setPreview(null)} />}
+      {comparing && localDir && (
+        <CompareDialog tabId={tabId} remoteDir={path} localDir={localDir} onDone={() => (load(path), onLocalChanged())} onClose={() => setComparing(false)} />
+      )}
       {editing && (
         <RemoteEditor tabId={tabId} path={editing} onClose={() => setEditing(null)} onSaved={() => parent(editing) === path && load(path)} />
       )}

@@ -10,8 +10,18 @@ export interface ConfirmOptions {
   skipKey?: string;
 }
 
+export interface Choice {
+  value: string;
+  label: string;
+  /** "primary" (default action) or "danger". */
+  kind?: "primary" | "danger";
+}
+
 interface Request extends ConfirmOptions {
   resolve: (ok: boolean) => void;
+  /** Several answers instead of OK: resolves the chosen value (null: cancelled). */
+  choices?: Choice[];
+  choose?: (value: string | null) => void;
 }
 
 const SKIP_PREFIX = "aotun.skipConfirm.";
@@ -26,6 +36,14 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
   return new Promise((resolve) => {
     if (!show) return resolve(false);
     show({ ...options, resolve });
+  });
+}
+
+/** Asks to pick one of several answers (Cancel resolves null). */
+export function choiceDialog(options: { title: string; message?: string; choices: Choice[] }): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!show) return resolve(null);
+    show({ ...options, resolve: () => {}, choose: resolve });
   });
 }
 
@@ -66,6 +84,11 @@ export function ConfirmHost() {
   const close = (ok: boolean) => {
     if (ok && skip && req.skipKey) setConfirmSkipped(req.skipKey, true);
     req.resolve(ok);
+    if (!ok) req.choose?.(null);
+    setReq(null);
+  };
+  const pick = (value: string) => {
+    req.choose?.(value);
     setReq(null);
   };
 
@@ -95,9 +118,23 @@ export function ConfirmHost() {
           <button type="button" onClick={() => close(false)}>
             Huỷ
           </button>
-          <button ref={okRef} type="button" className={req.danger ? "danger-solid" : "primary"} onClick={() => close(true)}>
-            {req.okText ?? (req.danger ? "Xoá" : "OK")}
-          </button>
+          {req.choices ? (
+            req.choices.map((c, i) => (
+              <button
+                key={c.value}
+                ref={i === req.choices!.length - 1 ? okRef : undefined}
+                type="button"
+                className={c.kind === "danger" ? "danger-solid" : c.kind === "primary" ? "primary" : ""}
+                onClick={() => pick(c.value)}
+              >
+                {c.label}
+              </button>
+            ))
+          ) : (
+            <button ref={okRef} type="button" className={req.danger ? "danger-solid" : "primary"} onClick={() => close(true)}>
+              {req.okText ?? (req.danger ? "Xoá" : "OK")}
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -174,6 +174,18 @@ pub async fn local_copy(pairs: Vec<(String, String)>, mov: bool) -> Result<(), S
     .map_err(err)?
 }
 
+/// Reads a text file chosen by the user (imports).
+#[tauri::command]
+pub fn local_read_text(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Writes a text file chosen by the user (exports).
+#[tauri::command]
+pub fn local_write_text(path: String, text: String) -> Result<(), String> {
+    std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))
+}
+
 /// Files on the Windows clipboard (copied in Explorer or in This PC).
 #[tauri::command]
 pub fn clipboard_files() -> Vec<String> {
@@ -286,4 +298,91 @@ mod tests {
 #[tauri::command]
 pub fn local_mkdir(path: String) -> Result<(), String> {
     std::fs::create_dir(path).map_err(err)
+}
+
+/// Opens an http(s) link in the default browser.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    let u = tauri::Url::parse(&url).map_err(err)?;
+    if u.scheme() != "http" && u.scheme() != "https" {
+        return Err("Chỉ mở được liên kết http/https".into());
+    }
+    #[cfg(windows)]
+    std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(u.as_str())
+        .spawn()
+        .map_err(err)?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTreeFile {
+    rel: String,
+    size: u64,
+    mtime: Option<u64>,
+}
+
+/// Every file under a folder of this PC (at most 20000), for comparing folders.
+#[tauri::command]
+pub fn local_tree(path: String) -> Result<Vec<LocalTreeFile>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(PathBuf::from(&path), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let Ok(e) = e else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            let Ok(m) = std::fs::metadata(e.path()) else { continue };
+            if m.is_dir() {
+                stack.push((e.path(), r));
+            } else {
+                let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
+                out.push(LocalTreeFile { rel: r, size: m.len(), mtime });
+                if out.len() > 20000 {
+                    return Err("Thư mục quá nhiều file để so sánh (trên 20000)".into());
+                }
+            }
+        }
+    }
+    let _ = Path::new(&path);
+    Ok(out)
+}
+
+/// A file of this PC as base64 (files sent with ZMODEM). At most 512 MB.
+#[tauri::command]
+pub fn local_read_base64(path: String) -> Result<(String, u64), String> {
+    use base64::Engine;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.len() > 512 * 1024 * 1024 {
+        return Err(format!("{path}: file quá lớn để gửi qua ZMODEM (trên 512 MB), hãy dùng SFTP"));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    Ok((base64::engine::general_purpose::STANDARD.encode(bytes), mtime))
+}
+
+/// Saves base64 data into `dir` as `name`, adding " (1)", " (2)"… when the name is taken.
+/// Returns the path written.
+#[tauri::command]
+pub fn local_save_base64(dir: String, name: String, data: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(err)?;
+    let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let safe = if safe.trim().is_empty() { "file".to_owned() } else { safe };
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let base = Path::new(&dir);
+    let (stem, ext) = match safe.rfind('.') {
+        Some(i) if i > 0 => (safe[..i].to_owned(), safe[i..].to_owned()),
+        _ => (safe.clone(), String::new()),
+    };
+    let mut target = base.join(&safe);
+    let mut n = 1;
+    while target.exists() {
+        target = base.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    std::fs::write(&target, bytes).map_err(err)?;
+    Ok(target.to_string_lossy().into_owned())
 }

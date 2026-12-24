@@ -49,6 +49,22 @@ export interface TunnelStatusEvent {
   status: TunnelStatus;
 }
 
+/** A file inside a compared folder. */
+export interface TreeFile {
+  rel: string;
+  size: number;
+  mtime?: number | null;
+}
+
+export type SessionProtocol = "ssh" | "rdp" | "vnc" | "telnet" | "serial";
+
+/** The "shell" URL of telnet / serial sessions (they run as local terminal tabs). */
+export function sessionShellUrl(s: SessionConfig): string | null {
+  if (s.protocol === "telnet") return `telnet://${s.host.trim()}:${s.port || 23}`;
+  if (s.protocol === "serial") return `serial://${s.host.trim()}?baud=${s.port || 115200}${s.serialParams ? "&" + s.serialParams : ""}`;
+  return null;
+}
+
 export interface SessionConfig extends SshServer {
   id: string;
   name: string;
@@ -67,6 +83,11 @@ export interface SessionConfig extends SshServer {
   tunnels?: string[];
   /** Colour tag shown on the session and its tabs (e.g. red for production). */
   color?: string | null;
+  /** "ssh" (default), "rdp" (Windows Remote Desktop), "vnc", "telnet", "serial" (host = COM port, port = baud). */
+  protocol?: SessionProtocol | null;
+  rdpFullscreen?: boolean;
+  /** Serial: "data=8&parity=n&stop=1&flow=none". */
+  serialParams?: string | null;
 }
 
 /** A session found in another SSH client, offered before importing. */
@@ -90,6 +111,8 @@ export interface SftpEntry {
   size: number;
   mtime?: number | null;
   permissions?: number | null;
+  /** "user:group" (or ids) when the server reports them. */
+  owner?: string | null;
 }
 
 export interface SftpListing {
@@ -125,7 +148,34 @@ function dataChannel(onData: OnData) {
   return ch;
 }
 
+export interface HostKeyAsk {
+  id: string;
+  host: string;
+  port: number;
+  keyType: string;
+  fingerprint: string;
+  /** Set when the server's key changed since it was accepted. */
+  oldFingerprint?: string | null;
+}
+
+export interface KnownHost {
+  host: string;
+  keyType: string;
+  fingerprint: string;
+}
+
 export const api = {
+  /** Opens an http(s) link in the default browser. */
+  openRdp: (id: string) => invoke<void>("open_rdp", { id }),
+  sftpReadBase64: (id: string, path: string) => invoke<string>("sftp_read_base64", { id, path }),
+  sftpTree: (id: string, path: string) => invoke<TreeFile[]>("sftp_tree", { id, path }),
+  localTree: (path: string) => invoke<TreeFile[]>("local_tree", { path }),
+  openVnc: (id: string) => invoke<void>("open_vnc", { id }),
+  serialPorts: () => invoke<[string, string][]>("serial_ports"),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  hostkeyAnswer: (id: string, accept: boolean) => invoke<void>("hostkey_answer", { id, accept }),
+  knownHosts: () => invoke<KnownHost[]>("known_hosts_list"),
+  knownHostRemove: (host: string, keyType: string) => invoke<void>("known_hosts_remove", { host, keyType }),
   tunnelStats: () => invoke<Record<string, TunnelStats>>("tunnel_stats"),
   updateCheck: (url: string) =>
     invoke<{ version: string; current: string; notes?: string | null; date?: string | null } | null>("update_check", { url }),
@@ -188,8 +238,15 @@ export const api = {
   localRename: (from: string, to: string) => invoke<void>("local_rename", { from, to }),
 
   sftpList: (id: string, path?: string) => invoke<SftpListing>("sftp_list", { id, path: path ?? null }),
-  sftpDownload: (id: string, remote: string, local: string) => invoke<number>("sftp_download", { id, remote, local }),
-  sftpUpload: (id: string, local: string, remoteDir: string) => invoke<number>("sftp_upload", { id, local, remoteDir }) /* files uploaded */,
+  /** Copies a file/folder between this PC and the server; `dest` is the full destination path. */
+  sftpTransfer: (transfer: string, id: string, upload: boolean, src: string, dest: string, skipExisting = false) =>
+    invoke<{ files: number; bytes: number; skipped: number }>("sftp_transfer", { transfer, id, upload, src, dest, skipExisting }),
+  sftpTransferCancel: (transfer: string) => invoke<void>("sftp_transfer_cancel", { transfer }),
+  sftpChmod: (id: string, path: string, mode: number, recursive: boolean) => invoke<number>("sftp_chmod", { id, path, mode, recursive }),
+  readText: (path: string) => invoke<string>("local_read_text", { path }),
+  writeText: (path: string, text: string) => invoke<void>("local_write_text", { path, text }),
+  dragTempDir: () => invoke<string>("drag_temp_dir"),
+  startFileDrag: (paths: string[]) => invoke<void>("start_file_drag", { paths }),
   sftpReadText: (id: string, path: string) => invoke<{ text: string; size: number }>("sftp_read_text", { id, path }),
   sftpWriteText: (id: string, path: string, text: string) => invoke<void>("sftp_write_text", { id, path, text }),
   /** Opens a remote file in a Windows app; saving there uploads it back. Returns the local copy's path. */

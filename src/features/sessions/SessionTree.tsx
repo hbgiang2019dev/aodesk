@@ -159,7 +159,7 @@ export default function SessionTree(props: Props) {
       title="Double-click để kết nối, kéo để chuyển thư mục"
     >
       <span className="session-icon" style={s.color ? { color: s.color, borderColor: s.color + "88", background: s.color + "1f" } : undefined}>
-        <Icon name="server" size={15} />
+        <Icon name={s.protocol === "rdp" || s.protocol === "vnc" ? "monitor" : s.protocol === "serial" ? "link" : s.protocol === "telnet" ? "terminal" : "server"} size={15} />
       </span>
       <div className="session-text">
         <div>{s.name}</div>

@@ -6,6 +6,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { getSettings, saveSettings, SETTINGS_EVENT } from "../../lib/settings";
 import { termTheme } from "./termThemes";
 import { writeMulti } from "./multiExec";
+import { attachHighlight, attachLinks } from "./termExtras";
+import { createZmodem } from "./zmodem";
 import Icon from "../../ui/Icon";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
@@ -113,6 +115,8 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     term.open(el);
+    attachLinks(term);
+    attachHighlight(term);
     termRef.current = term;
     fitRef.current = fitAddon;
     fit();
@@ -231,7 +235,12 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
       term.write(`\x1b[36mĐang kết nối tới ${title}${where}…\x1b[0m\r\n`);
     }
 
-    const write = (d: Uint8Array) => term.write(d);
+    // SSH tabs: output goes through the ZMODEM detector (rz / sz).
+    const zm =
+      kind === "ssh"
+        ? createZmodem(id, (d) => term.write(d), (text) => term.write(`\r\n\x1b[36m[${text}]\x1b[0m\r\n`))
+        : null;
+    const write = (d: Uint8Array) => (zm ? zm.consume(d) : term.write(d));
     const opening =
       kind === "local"
         ? api.openLocal(id, tab.shell, term.cols, term.rows, write)

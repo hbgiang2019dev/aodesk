@@ -9,7 +9,9 @@ mod config;
 mod desktop;
 mod http;
 mod ssh;
+mod remote_term;
 mod terminal;
+mod websocket;
 
 use config::{importer, sessions};
 use desktop::{local_fs, tray, update};
@@ -80,9 +82,14 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .manage(terminal::AppState::default())
+        .manage(sftp::Transfers::default())
         .manage(tunnel::Tunnels::default())
         .manage(http::HttpState::default())
+        .manage(desktop::nettools::NetRuns::default())
+        .manage(websocket::Sockets::default())
         .setup(|app| {
+            ssh::hostkey::init(app.handle());
+            config::store::migrate_secrets(app.handle());
             tray::create(app.handle())?;
             if !std::env::args().any(|a| a == MINIMIZED_FLAG) {
                 show_main(app.handle());
@@ -111,12 +118,16 @@ pub fn run() {
             sessions::move_session,
             terminal::open_local,
             terminal::term_write,
+            terminal::term_write_bytes,
             terminal::term_resize,
             terminal::term_close,
             terminal::term_log_start,
             terminal::term_log_stop,
             terminal::list_shells,
             ssh::ssh_agent_status,
+            ssh::hostkey::hostkey_answer,
+            ssh::hostkey::known_hosts_list,
+            ssh::hostkey::known_hosts_remove,
             importer::scan_ssh_config,
             importer::scan_putty,
             importer::scan_mobaxterm,
@@ -130,14 +141,20 @@ pub fn run() {
             local_fs::local_remove,
             local_fs::local_rename,
             sftp::sftp_list,
-            sftp::sftp_download,
-            sftp::sftp_upload,
+            sftp::sftp_transfer,
+            sftp::sftp_transfer_cancel,
+            sftp::sftp_chmod,
             sftp::sftp_mkdir,
             sftp::sftp_remove,
             sftp::sftp_rename,
             sftp::sftp_read_text,
             sftp::sftp_write_text,
             sftp::sftp_open_external,
+            sftp::sftp_read_base64,
+            sftp::sftp_tree,
+            local_fs::local_tree,
+            local_fs::local_read_base64,
+            local_fs::local_save_base64,
             tunnel::list_tunnels,
             tunnel::save_tunnel,
             tunnel::delete_tunnel,
@@ -150,11 +167,30 @@ pub fn run() {
             update::update_check,
             ssh::sftp_copy_remote,
             local_fs::local_copy,
+            local_fs::local_read_text,
+            local_fs::open_url,
+            desktop::rdp::open_rdp,
+            desktop::rdp::open_vnc,
+            remote_term::serial_ports,
+            websocket::ws_connect,
+            websocket::ws_send,
+            websocket::ws_close,
+            config::applock::app_lock_get,
+            config::applock::app_lock_set,
+            desktop::nettools::net_run,
+            desktop::nettools::net_stop,
+            desktop::nettools::net_ports,
+            desktop::nettools::net_resolve,
+            local_fs::local_write_text,
+            desktop::drag_out::drag_temp_dir,
+            desktop::drag_out::start_file_drag,
             local_fs::clipboard_files,
             local_fs::clipboard_set_files,
             update::update_install,
             http::http_send,
             http::http_cancel,
+            http::http_cookies,
+            http::http_cookie_delete,
             http::http_save_body,
             http::api_load_workspaces,
             http::api_save_workspaces,

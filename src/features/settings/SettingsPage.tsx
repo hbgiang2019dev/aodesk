@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import SecurityCard from "./KnownHosts";
+import SyncCard from "./SyncCard";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { DEFAULT_UPDATE_URL, getSettings, saveSettings, useSettings } from "../../lib/settings";
@@ -85,7 +87,7 @@ export default function SettingsPage() {
         )}
         {upd.kind === "error" && <div className="alert small">{upd.message}</div>}
         <label className="field">
-          <span>Địa chỉ kiểm tra cập nhật (file latest.json, https · để trống: bản chính thức trên GitHub)</span>
+          <span>Địa chỉ kiểm tra cập nhật (file latest.json; https, hoặc http trong mạng nội bộ · để trống: bản chính thức trên GitHub)</span>
           <input
             value={s.updateUrl}
             placeholder={DEFAULT_UPDATE_URL}
@@ -100,6 +102,42 @@ export default function SettingsPage() {
           Bản cập nhật được kiểm tra chữ ký trước khi cài, nên chỉ cài được bản do chính bạn build và ký.
         </p>
       </section>
+
+      <section className="card">
+        <h3>Giao diện</h3>
+        <div className="theme-picker" role="radiogroup">
+          {(
+            [
+              ["system", "Theo Windows", "Tự đổi sáng / tối theo cài đặt của Windows"],
+              ["light", "Sáng", "Nền trắng, dễ đọc ở nơi nhiều ánh sáng"],
+              ["dark", "Tối", "Dịu mắt khi làm việc lâu, ban đêm"],
+            ] as const
+          ).map(([id, label, hint]) => (
+            <button
+              key={id}
+              role="radio"
+              aria-checked={s.theme === id}
+              className={"theme-option" + (s.theme === id ? " active" : "")}
+              onClick={() => saveSettings({ theme: id })}
+              title={hint}
+            >
+              <span className={"theme-swatch " + id}>
+                <i className="sw-nav" />
+                <i className="sw-body">
+                  <b />
+                  <b />
+                  <b className="sw-accent" />
+                </i>
+              </span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <p className="help">Theme terminal "Theo giao diện app" (trong phần Terminal bên dưới) cũng đổi theo.</p>
+      </section>
+
+      <SecurityCard />
+      <SyncCard />
 
       <section className="card">
         <label className="check">
@@ -239,7 +277,19 @@ export default function SettingsPage() {
         </div>
         <p className="help">
           Trong terminal: Ctrl + lăn chuột hoặc Ctrl +/−/0 để phóng to, thu nhỏ, về cỡ chuẩn. Ctrl+Shift+F để tìm.
+          Ctrl + bấm vào một đường link để mở trong trình duyệt.
         </p>
+        <label className="check">
+          <input type="checkbox" checked={s.termHighlight} onChange={(e) => saveSettings({ termHighlight: e.target.checked })} />
+          Tô màu từ khoá trong output: <span style={{ color: "#f14c4c" }}>error, failed</span>, <span style={{ color: "#e5b50a" }}>warning</span>,{" "}
+          <span style={{ color: "#23d18b" }}>OK, success</span>
+        </label>
+        {s.termHighlight && (
+          <label className="field">
+            <span>Từ khoá thêm (cách nhau bằng dấu phẩy)</span>
+            <input value={s.termHighlightWords} placeholder="vd: Exception, 500, user_id" onChange={(e) => saveSettings({ termHighlightWords: e.target.value })} />
+          </label>
+        )}
 
         <label className="check">
           Tự ghi log mọi terminal vào thư mục

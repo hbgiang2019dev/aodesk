@@ -38,6 +38,10 @@ export interface ApiRequest {
   timeoutMs?: number;
   insecure?: boolean;
   followRedirects?: boolean;
+  /** JavaScript run before sending (pm.* API, like Postman). */
+  preScript?: string;
+  /** JavaScript run on the response: pm.test(...) checks. */
+  testScript?: string;
 }
 
 export interface ApiEnv {
@@ -59,6 +63,13 @@ export interface Workspace {
   auth: ApiAuth;
   folders: string[];
   requests: ApiRequest[];
+  /** Scripts run for every request of the workspace (before the request's own). */
+  preScript?: string;
+  testScript?: string;
+  /** Keep cookies between requests (per workspace). Default on. */
+  cookies?: boolean;
+  /** "" none, "tunnel:<id>" a SOCKS tunnel, or a proxy URL (socks5h://…, http://…). */
+  proxy?: string;
 }
 
 export interface HttpResponse {
@@ -238,7 +249,7 @@ export function prepare(req: ApiRequest, ws: Workspace): Prepared {
 }
 
 export const http = {
-  send: (id: string, p: Prepared, req: ApiRequest) =>
+  send: (id: string, p: Prepared, req: ApiRequest, conn: { cookieJar: string | null; proxy: string | null }) =>
     invoke<HttpResponse>("http_send", {
       request: {
         id,
@@ -249,8 +260,17 @@ export const http = {
         timeoutMs: req.timeoutMs ?? null,
         insecure: !!req.insecure,
         followRedirects: req.followRedirects !== false,
+        cookieJar: conn.cookieJar,
+        proxy: conn.proxy,
       },
     }),
+  cookies: (workspace: string) =>
+    invoke<{ domain: string; path: string; name: string; value: string; expires?: number | null; secure: boolean; httpOnly: boolean }[]>(
+      "http_cookies",
+      { workspace },
+    ),
+  deleteCookie: (workspace: string, domain: string, path: string, name: string | null) =>
+    invoke<void>("http_cookie_delete", { workspace, domain, path, name }),
   cancel: (id: string) => invoke<void>("http_cancel", { id }),
   saveBody: (id: string, path: string) => invoke<void>("http_save_body", { id, path }),
 };

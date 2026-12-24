@@ -5,6 +5,9 @@ import { ApiAuth, ApiEnv, uid, Workspace } from "./apiClient";
 import KvTable from "./KvTable";
 import AuthEditor from "./AuthEditor";
 import { ask } from "../../ui/Prompt";
+import { useEffect } from "react";
+import { api, TunnelConfig } from "../../lib/api";
+import { ScriptsEditor } from "./ScriptsEditor";
 
 interface Props {
   ws: Workspace;
@@ -12,7 +15,13 @@ interface Props {
   onClose: () => void;
 }
 
-type Section = { kind: "globals" } | { kind: "env"; id: string } | { kind: "headers" } | { kind: "auth" };
+type Section =
+  | { kind: "globals" }
+  | { kind: "env"; id: string }
+  | { kind: "headers" }
+  | { kind: "auth" }
+  | { kind: "scripts" }
+  | { kind: "conn" };
 
 /** Workspace settings: environments and their variables, shared variables, headers and auth. Changes apply live. */
 export default function WorkspaceDialog({ ws, onChange, onClose }: Props) {
@@ -60,6 +69,8 @@ export default function WorkspaceDialog({ ws, onChange, onClose }: Props) {
             {item({ kind: "globals" }, "Biến chung")}
             {item({ kind: "headers" }, "Header chung")}
             {item({ kind: "auth" }, "Auth mặc định")}
+            {item({ kind: "scripts" }, "Script chung")}
+            {item({ kind: "conn" }, "Kết nối", ws.proxy?.trim() ? "· proxy" : "")}
             <div className="ws-nav-title">
               Environments
               <button title="Environment mới" onClick={() => addEnv()}><Icon name="plus" size={13} /></button>
@@ -91,6 +102,15 @@ export default function WorkspaceDialog({ ws, onChange, onClose }: Props) {
                 <AuthEditor auth={ws.auth} onChange={(auth: ApiAuth) => onChange({ ...ws, auth })} allowInherit={false} />
               </>
             )}
+            {sec.kind === "scripts" && (
+              <ScriptsEditor
+                scope="workspace"
+                pre={ws.preScript ?? ""}
+                test={ws.testScript ?? ""}
+                onChange={(p) => onChange({ ...ws, ...p })}
+              />
+            )}
+            {sec.kind === "conn" && <ConnectionSettings ws={ws} onChange={onChange} />}
             {env && (
               <>
                 <div className="ws-env-head">
@@ -120,6 +140,54 @@ export default function WorkspaceDialog({ ws, onChange, onClose }: Props) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Cookies and proxy (a SOCKS tunnel or any proxy URL) of a workspace. */
+function ConnectionSettings({ ws, onChange }: { ws: Workspace; onChange: (ws: Workspace) => void }) {
+  const [tunnels, setTunnels] = useState<TunnelConfig[]>([]);
+  useEffect(() => {
+    api.listTunnels().then((l) => setTunnels(l.filter((t) => t.kind === "dynamic")), () => {});
+  }, []);
+  const proxy = ws.proxy?.trim() ?? "";
+  const mode = !proxy ? "none" : proxy.startsWith("tunnel:") ? proxy : "custom";
+  return (
+    <div className="ws-conn">
+      <label className="check">
+        <input type="checkbox" checked={ws.cookies !== false} onChange={(e) => onChange({ ...ws, cookies: e.target.checked })} />
+        Lưu cookie server gửi về và tự gửi lại ở các request sau (như trình duyệt)
+      </label>
+      <label className="field">
+        <span>Gửi request qua proxy</span>
+        <select
+          value={mode}
+          onChange={(e) => onChange({ ...ws, proxy: e.target.value === "none" ? "" : e.target.value === "custom" ? "socks5h://127.0.0.1:1080" : e.target.value })}
+        >
+          <option value="none">Không dùng proxy (kết nối thẳng)</option>
+          {tunnels.length > 0 && (
+            <optgroup label="Tunnel SOCKS (dynamic) của AoDesk">
+              {tunnels.map((t) => (
+                <option key={t.id} value={"tunnel:" + t.id}>
+                  {t.name} · {t.bindHost || "127.0.0.1"}:{t.bindPort} qua {t.ssh.host}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          <option value="custom">Tự nhập địa chỉ proxy…</option>
+        </select>
+      </label>
+      {mode === "custom" && (
+        <label className="field">
+          <span>Địa chỉ proxy</span>
+          <input className="mono" value={proxy} onChange={(e) => onChange({ ...ws, proxy: e.target.value })} placeholder="socks5h://127.0.0.1:1080 hoặc http://proxy:8080" />
+        </label>
+      )}
+      <p className="help">
+        Chọn một tunnel SOCKS để gọi các API chỉ truy cập được từ mạng của server SSH (tunnel tự chạy nếu đang dừng). Tên miền được phân giải ở phía server.
+        {tunnels.length === 0 && " Chưa có tunnel loại SOCKS (dynamic): tạo ở trang Tunnels."} Với tunnel loại local, chỉ cần gọi thẳng tới địa chỉ
+        127.0.0.1:cổng của tunnel.
+      </p>
     </div>
   );
 }

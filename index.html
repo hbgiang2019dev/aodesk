@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AoDesk</title>
+      <script>
+      // Last used theme, before any CSS paints (lib/theme.ts keeps it up to date).
+      document.documentElement.dataset.theme = localStorage.getItem("aodesk.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    </script>
   </head>
 
   <body>

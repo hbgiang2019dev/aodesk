@@ -2,6 +2,8 @@ import { useState } from "react";
 import { ApiRequest, BodyMode, METHODS, resolve } from "./apiClient";
 import KvTable from "./KvTable";
 import AuthEditor from "./AuthEditor";
+import CodeEditor from "./CodeEditor";
+import { ScriptsEditor } from "./ScriptsEditor";
 
 interface Props {
   req: ApiRequest;
@@ -13,9 +15,12 @@ interface Props {
   onSend: () => void;
   onCancel: () => void;
   onCopyCurl: () => void;
+  onShowCode: () => void;
+  /** A curl command pasted into the URL box: fill the request from it. */
+  onPasteCurl: (cmd: string) => void;
 }
 
-type Section = "params" | "headers" | "body" | "auth" | "settings";
+type Section = "params" | "headers" | "body" | "auth" | "scripts" | "settings";
 
 const BODY_MODES: { id: BodyMode; label: string }[] = [
   { id: "none", label: "Không" },
@@ -40,7 +45,7 @@ const COMMON_HEADERS = [
   "X-Requested-With",
 ];
 
-export default function RequestEditor({ req, vars, missing, running, onChange, onSend, onCancel, onCopyCurl }: Props) {
+export default function RequestEditor({ req, vars, missing, running, onChange, onSend, onCancel, onCopyCurl, onShowCode, onPasteCurl }: Props) {
   const [section, setSection] = useState<Section>(req.bodyMode !== "none" ? "body" : "params");
   const [copied, setCopied] = useState(false);
   const count = (list: { enabled: boolean; key: string }[]) => list.filter((x) => x.enabled && x.key).length;
@@ -90,6 +95,14 @@ export default function RequestEditor({ req, vars, missing, running, onChange, o
           placeholder="{{baseUrl}}/api/users?page=1"
           onChange={(e) => onChange({ url: e.target.value })}
           onKeyDown={(e) => e.key === "Enter" && !e.ctrlKey && onSend()}
+          onPaste={(e) => {
+            const text = e.clipboardData.getData("text");
+            if (/^\s*curl(\.exe)?\s/i.test(text)) {
+              e.preventDefault();
+              onPasteCurl(text);
+            }
+          }}
+          title="Dán lệnh curl vào đây để điền cả request"
         />
         {running ? (
           <button className="danger" onClick={onCancel}>
@@ -110,6 +123,9 @@ export default function RequestEditor({ req, vars, missing, running, onChange, o
         >
           {copied ? "✓" : "cURL"}
         </button>
+        <button title="Xem code gọi request này (curl, fetch, Python, PowerShell…)" onClick={onShowCode}>
+          {"</>"}
+        </button>
       </div>
       {(resolvedUrl || missing.length > 0) && (
         <div className="req-resolved mono">
@@ -123,6 +139,7 @@ export default function RequestEditor({ req, vars, missing, running, onChange, o
         {tab("headers", "Headers", count(req.headers))}
         {tab("body", "Body" + (req.bodyMode !== "none" ? " •" : ""))}
         {tab("auth", "Auth" + (req.auth.type !== "inherit" && req.auth.type !== "none" ? " •" : ""))}
+        {tab("scripts", "Script", (req.preScript?.trim() ? 1 : 0) + (req.testScript?.trim() ? 1 : 0))}
         {tab("settings", "Tuỳ chọn")}
       </div>
 
@@ -157,22 +174,12 @@ export default function RequestEditor({ req, vars, missing, running, onChange, o
               )}
             </div>
             {(req.bodyMode === "json" || req.bodyMode === "text" || req.bodyMode === "xml") && (
-              <textarea
-                className="body-text mono"
-                spellCheck={false}
+              <CodeEditor
+                className="body-text"
+                lang={req.bodyMode === "json" ? "json" : req.bodyMode === "xml" ? "xml" : "text"}
                 value={req.body}
                 placeholder={req.bodyMode === "json" ? '{\n  "name": "{{userName}}"\n}' : ""}
-                onChange={(e) => onChange({ body: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Tab") {
-                    e.preventDefault();
-                    const t = e.currentTarget;
-                    const { selectionStart: s, selectionEnd: end } = t;
-                    const body = req.body.slice(0, s) + "  " + req.body.slice(end);
-                    onChange({ body });
-                    requestAnimationFrame(() => t.setSelectionRange(s + 2, s + 2));
-                  }
-                }}
+                onChange={(body) => onChange({ body })}
               />
             )}
             {(req.bodyMode === "urlencoded" || req.bodyMode === "multipart") && (
@@ -180,6 +187,9 @@ export default function RequestEditor({ req, vars, missing, running, onChange, o
             )}
             {req.bodyMode === "none" && <p className="help">Request không có body.</p>}
           </div>
+        )}
+        {section === "scripts" && (
+          <ScriptsEditor pre={req.preScript ?? ""} test={req.testScript ?? ""} onChange={(p) => onChange(p)} />
         )}
         {section === "auth" && <AuthEditor auth={req.auth} onChange={(auth) => onChange({ auth })} />}
         {section === "settings" && (

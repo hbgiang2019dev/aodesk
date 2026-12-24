@@ -36,8 +36,11 @@ export function startFileDrag(
   source: Side,
   label: string,
   onDrop: (target: Side) => void,
+  /** Dragged out of the window: hand the files to Windows (Explorer, desktop…). */
+  onLeaveWindow?: () => void,
 ) {
   startPointerDrag(e, {
+    onLeaveWindow,
     label,
     selector: "[data-file-drop]",
     accept: (el) => (el.dataset.fileDrop && el.dataset.fileDrop !== source ? el.dataset.fileDrop : null),

@@ -389,6 +389,12 @@ pub fn term_write(state: State<'_, AppState>, id: String, data: String) -> Resul
     send(&state, &id, TermCmd::Data(data.into_bytes()))
 }
 
+/// Raw bytes to a terminal (ZMODEM packets are binary).
+#[tauri::command]
+pub fn term_write_bytes(state: State<'_, AppState>, id: String, data: Vec<u8>) -> Result<(), String> {
+    send(&state, &id, TermCmd::Data(data))
+}
+
 #[tauri::command]
 pub fn term_resize(
     state: State<'_, AppState>,
@@ -425,6 +431,15 @@ pub fn open_local(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
+    // Telnet and serial tabs use a URL as their "shell".
+    if let Some(s) = shell.as_deref() {
+        if let Some(t) = s.strip_prefix("telnet://") {
+            return crate::remote_term::open_telnet(app, &state, id, t.trim_end_matches('/'), cols, rows, on_data);
+        }
+        if let Some(t) = s.strip_prefix("serial://") {
+            return crate::remote_term::open_serial(app, &state, id, t, on_data);
+        }
+    }
     let pair = native_pty_system()
         .openpty(PtySize {
             rows,

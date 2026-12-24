@@ -39,10 +39,24 @@ export interface Settings {
   snippets: Snippet[];
   /** Windows notification when a tunnel drops, reconnects or can't start. */
   tunnelNotify: boolean;
+  /** App colours: follow Windows, or always dark / light. */
+  theme: "system" | "dark" | "light";
+  /** SFTP panel: show dot files. */
+  sftpShowHidden: boolean;
+  /** SFTP panel: sort column and direction (folders always first). */
+  sftpSort: { key: "name" | "size" | "mtime" | "perm"; desc: boolean };
   /** Address of the update manifest (latest.json). */
   updateUrl: string;
   /** Check for a new version at start-up. */
   updateAutoCheck: boolean;
+  /** Colour words like ERROR / WARN / OK in terminal output. */
+  termHighlight: boolean;
+  /** Extra words to colour (comma separated), shown in the accent colour. */
+  termHighlightWords: string;
+  /** Configuration file in a synced folder (OneDrive…), exported without passwords. */
+  syncFile: string;
+  /** Export to syncFile at start-up and every 10 minutes. */
+  syncAuto: boolean;
 }
 
 /** Where releases are published (GitHub Releases of the AoDesk repo). */
@@ -59,7 +73,7 @@ const DEFAULTS: Settings = {
   restoreTabs: true,
   termFontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
   termFontSize: 14,
-  termTheme: "aodesk",
+  termTheme: "auto",
   termCursor: "block",
   termScrollback: 10000,
   defaultShell: "powershell.exe",
@@ -68,6 +82,13 @@ const DEFAULTS: Settings = {
   tunnelNotify: true,
   updateUrl: "",
   updateAutoCheck: true,
+  sftpShowHidden: true,
+  theme: "system",
+  sftpSort: { key: "name", desc: false },
+  termHighlight: true,
+  termHighlightWords: "",
+  syncFile: "",
+  syncAuto: false,
 };
 
 export function getSettings(): Settings {

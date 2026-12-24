@@ -2,11 +2,11 @@
 //! so there is no CORS and self-signed certificates can be accepted.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::oneshot;
 
 use crate::config::store;
@@ -20,6 +20,120 @@ pub struct HttpState {
     cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Last response body of each request, for "save to file".
     bodies: Mutex<HashMap<String, Vec<u8>>>,
+    /// Cookie jar of each workspace (loaded from disk on first use).
+    jars: Mutex<HashMap<String, Arc<Jar>>>,
+}
+
+/// A workspace's cookies: filled by Set-Cookie (redirects included), sent back like a browser.
+#[derive(Default)]
+pub struct Jar(Mutex<cookie_store::CookieStore>);
+
+impl reqwest::cookie::CookieStore for Jar {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>, url: &reqwest::Url) {
+        let cookies = headers
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|s| cookie_store::RawCookie::parse(s.to_owned()).ok())
+            .collect::<Vec<_>>();
+        self.0.lock().unwrap().store_response_cookies(cookies.into_iter(), url);
+    }
+
+    fn cookies(&self, url: &reqwest::Url) -> Option<reqwest::header::HeaderValue> {
+        let s = self
+            .0
+            .lock()
+            .unwrap()
+            .get_request_values(url)
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if s.is_empty() { None } else { reqwest::header::HeaderValue::from_str(&s).ok() }
+    }
+}
+
+fn jar_file(app: &AppHandle, workspace: &str) -> Option<std::path::PathBuf> {
+    // Workspace ids are UUIDs; anything else is not used as a file name.
+    if workspace.is_empty() || !workspace.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    Some(app.path().app_data_dir().ok()?.join("api_cookies").join(format!("{workspace}.json")))
+}
+
+fn jar_of(app: &AppHandle, state: &HttpState, workspace: &str) -> Arc<Jar> {
+    let mut jars = state.jars.lock().unwrap();
+    jars.entry(workspace.to_string())
+        .or_insert_with(|| {
+            let store = jar_file(app, workspace)
+                .and_then(|p| std::fs::File::open(p).ok())
+                .and_then(|f| cookie_store::serde::json::load_all(std::io::BufReader::new(f)).ok())
+                .unwrap_or_default();
+            Arc::new(Jar(Mutex::new(store)))
+        })
+        .clone()
+}
+
+fn save_jar(app: &AppHandle, workspace: &str, jar: &Jar) {
+    let Some(path) = jar_file(app, workspace) else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    if let Ok(mut f) = std::fs::File::create(&path) {
+        // Session cookies too: the app keeps them until they are cleared, like Postman.
+        let _ = cookie_store::serde::json::save_incl_expired_and_nonpersistent(&jar.0.lock().unwrap(), &mut f);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieInfo {
+    domain: String,
+    path: String,
+    name: String,
+    value: String,
+    /// Unix seconds; None: session cookie.
+    expires: Option<i64>,
+    secure: bool,
+    http_only: bool,
+}
+
+#[tauri::command]
+pub fn http_cookies(app: AppHandle, state: State<'_, HttpState>, workspace: String) -> Vec<CookieInfo> {
+    let jar = jar_of(&app, &state, &workspace);
+    let store = jar.0.lock().unwrap();
+    let mut list: Vec<CookieInfo> = store
+        .iter_unexpired()
+        .map(|c| CookieInfo {
+            domain: c.domain().unwrap_or_default().to_string(),
+            path: c.path().unwrap_or("/").to_string(),
+            name: c.name().to_string(),
+            value: c.value().to_string(),
+            expires: c.expires_datetime().map(|t| t.unix_timestamp()),
+            secure: c.secure().unwrap_or(false),
+            http_only: c.http_only().unwrap_or(false),
+        })
+        .collect();
+    list.sort_by(|a, b| (&a.domain, &a.name).cmp(&(&b.domain, &b.name)));
+    list
+}
+
+/// Deletes one cookie, or all of them when `name` is None.
+#[tauri::command]
+pub fn http_cookie_delete(
+    app: AppHandle,
+    state: State<'_, HttpState>,
+    workspace: String,
+    domain: String,
+    path: String,
+    name: Option<String>,
+) {
+    let jar = jar_of(&app, &state, &workspace);
+    {
+        let mut store = jar.0.lock().unwrap();
+        match name {
+            Some(n) => {
+                store.remove(&domain, &path, &n);
+            }
+            None => store.clear(),
+        }
+    }
+    save_jar(&app, &workspace, &jar);
 }
 
 #[derive(Deserialize)]
@@ -56,6 +170,12 @@ pub struct HttpRequest {
     insecure: bool,
     #[serde(default = "default_true")]
     follow_redirects: bool,
+    /// Workspace whose cookie jar is used; None: no cookies.
+    #[serde(default)]
+    cookie_jar: Option<String>,
+    /// Proxy URL: socks5h://host:port (e.g. a SOCKS tunnel), http://host:port…
+    #[serde(default)]
+    proxy: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -92,12 +212,19 @@ fn looks_textual(content_type: &str, bytes: &[u8]) -> bool {
     textual.iter().any(|t| ct.contains(t)) || std::str::from_utf8(bytes).is_ok()
 }
 
-async fn send(req: HttpRequest) -> anyhow::Result<(HttpResponse, Vec<u8>)> {
+async fn send(req: HttpRequest, jar: Option<Arc<Jar>>) -> anyhow::Result<(HttpResponse, Vec<u8>)> {
     let mut url = req.url.trim().to_string();
     if !url.contains("://") {
         url = format!("http://{url}");
     }
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder();
+    if let Some(jar) = jar {
+        client = client.cookie_provider(jar);
+    }
+    if let Some(p) = req.proxy.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        client = client.proxy(reqwest::Proxy::all(p).map_err(|e| anyhow::anyhow!("Proxy không hợp lệ ({p}): {e}"))?);
+    }
+    let client = client
         .danger_accept_invalid_certs(req.insecure)
         .redirect(if req.follow_redirects {
             reqwest::redirect::Policy::limited(10)
@@ -190,17 +317,23 @@ async fn send(req: HttpRequest) -> anyhow::Result<(HttpResponse, Vec<u8>)> {
 
 #[tauri::command]
 pub async fn http_send(
+    app: AppHandle,
     state: State<'_, HttpState>,
     request: HttpRequest,
 ) -> Result<HttpResponse, String> {
     let id = request.id.clone();
+    let workspace = request.cookie_jar.clone();
+    let jar = workspace.as_deref().map(|w| jar_of(&app, &state, w));
     let (tx, rx) = oneshot::channel();
     state.cancels.lock().unwrap().insert(id.clone(), tx);
     let result = tokio::select! {
-        r = send(request) => r.map_err(|e| format!("{e:#}")),
+        r = send(request, jar.clone()) => r.map_err(|e| format!("{e:#}")),
         _ = rx => Err("Đã huỷ".to_string()),
     };
     state.cancels.lock().unwrap().remove(&id);
+    if let (Some(w), Some(jar)) = (&workspace, &jar) {
+        save_jar(&app, w, jar);
+    }
     let (resp, bytes) = result?;
     state.bodies.lock().unwrap().insert(id, bytes);
     Ok(resp)
@@ -281,8 +414,10 @@ mod tests {
             timeout_ms: Some(5000),
             insecure: false,
             follow_redirects: true,
+            cookie_jar: None,
+            proxy: None,
         };
-        let (resp, bytes) = send(req).await.unwrap();
+        let (resp, bytes) = send(req, None).await.unwrap();
         let seen = server.await.unwrap();
         assert!(seen.starts_with("POST /x?y=1 HTTP/1.1"), "{seen}");
         assert!(seen.to_ascii_lowercase().contains("x-key: k"));
@@ -296,6 +431,22 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "x-test" && v == "yes")
         );
+    }
+
+    #[test]
+    fn jar_sends_cookies_back_to_the_same_site() {
+        use reqwest::cookie::CookieStore as _;
+        let jar = Jar::default();
+        let url: reqwest::Url = "https://api.example.com/login".parse().unwrap();
+        let set = [
+            reqwest::header::HeaderValue::from_static("sid=abc; Path=/; HttpOnly"),
+            reqwest::header::HeaderValue::from_static("theme=dark; Path=/settings"),
+        ];
+        jar.set_cookies(&mut set.iter(), &url);
+        let other: reqwest::Url = "https://api.example.com/users".parse().unwrap();
+        assert_eq!(jar.cookies(&other).unwrap().to_str().unwrap(), "sid=abc");
+        let elsewhere: reqwest::Url = "https://evil.example.org/".parse().unwrap();
+        assert!(jar.cookies(&elsewhere).is_none());
     }
 
     #[test]

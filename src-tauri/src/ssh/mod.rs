@@ -1,5 +1,6 @@
 //! SSH: connecting (with jump hosts and agents), interactive shells, SFTP and tunnels.
 
+pub mod hostkey;
 pub mod sftp;
 pub mod tunnel;
 
@@ -55,17 +56,18 @@ pub struct Client {
     pub jump: Option<client::Handle<Client>>,
     /// Tunnel traffic counters, for connections forwarded by the server (-R).
     pub stats: Option<Arc<tunnel::TunnelStats>>,
+    /// Server being connected to, for the host key check.
+    pub target: Option<(String, u16)>,
 }
 
 impl client::Handler for Client {
     type Error = russh::Error;
 
-    // TODO: verify against known_hosts instead of trusting every host key.
-    async fn check_server_key(
-        &mut self,
-        _key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        match &self.target {
+            Some((host, port)) => Ok(hostkey::verify(host, *port, key).await),
+            None => Ok(false),
+        }
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -145,14 +147,18 @@ pub async fn connect_via(
         ..Default::default()
     });
 
+    // Time for the user to answer the host key question is not counted (see hostkey::verify).
     let timeout = Duration::from_secs(15);
-    let failed = || format!("Không kết nối được tới {}:{}", server.host, server.port);
+    handler.target = Some((server.host.clone(), server.port));
+    let failed = || {
+        hostkey::take_rejection(&server.host, server.port)
+            .unwrap_or_else(|| format!("Không kết nối được tới {}:{}", server.host, server.port))
+    };
     let mut handle = match jump {
         None => {
             let addr = (server.host.as_str(), server.port);
-            tokio::time::timeout(timeout, client::connect(config, addr, handler))
-                .await
-                .context("Hết thời gian chờ kết nối")?
+            handshake(server, timeout, client::connect(config, addr, handler))
+                .await?
                 .with_context(failed)?
         }
         Some(jump) => {
@@ -174,13 +180,9 @@ pub async fn connect_via(
                 )
             })?;
             handler.jump = Some(jump);
-            tokio::time::timeout(
-                timeout,
-                client::connect_stream(config, channel.into_stream(), handler),
-            )
-            .await
-            .context("Hết thời gian chờ kết nối")?
-            .with_context(failed)?
+            handshake(server, timeout, client::connect_stream(config, channel.into_stream(), handler))
+                .await?
+                .with_context(failed)?
         }
     };
 
@@ -223,6 +225,23 @@ pub async fn connect_via(
         bail!("Xác thực thất bại ({}@{})", server.username, server.host);
     }
     Ok(handle)
+}
+
+/// Like a timeout, but paused while the user is being asked about the host key.
+async fn handshake<T>(server: &SshServer, limit: Duration, fut: impl Future<Output = T>) -> anyhow::Result<T> {
+    tokio::pin!(fut);
+    let mut deadline = tokio::time::Instant::now() + limit;
+    loop {
+        tokio::select! {
+            r = &mut fut => return Ok(r),
+            _ = tokio::time::sleep_until(deadline) => {
+                if !hostkey::is_waiting(&server.host, server.port) {
+                    bail!("Hết thời gian chờ kết nối");
+                }
+                deadline = tokio::time::Instant::now() + limit;
+            }
+        }
+    }
 }
 
 type DynAgent = russh::keys::agent::client::AgentClient<

@@ -40,6 +40,15 @@ pub struct SessionConfig {
     /// Colour tag (CSS colour) shown on the session and its tabs, e.g. red for production.
     #[serde(default)]
     pub color: Option<String>,
+    /// "ssh" (default), "rdp" (Windows Remote Desktop), "vnc" (installed VNC viewer), "telnet", "serial".
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// RDP: full screen instead of a window.
+    #[serde(default)]
+    pub rdp_fullscreen: bool,
+    /// Serial: "data=8&parity=n&stop=1&flow=none" (host = COM port, port = baud rate).
+    #[serde(default)]
+    pub serial_params: Option<String>,
 }
 
 fn default_true() -> bool {

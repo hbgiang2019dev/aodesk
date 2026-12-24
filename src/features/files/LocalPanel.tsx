@@ -360,7 +360,13 @@ export default function LocalPanel({ visible, refreshKey, onPathChange, onUpload
               // Dragging a selected row drags the whole selection (files and folders).
               const list = selected.has(e.name) ? chosen : [e];
               const label = list.length > 1 ? `${list.length} mục` : e.name;
-              startFileDrag(ev, "local", label, () => upload(list));
+              startFileDrag(
+                ev,
+                "local",
+                label,
+                () => upload(list),
+                path ? () => api.startFileDrag(list.map(full)).catch((err) => setError(String(err))) : undefined,
+              );
             }}
             onDoubleClick={() => (e.isDir ? load(full(e)) : upload([e]))}
             title={formatTime(e.mtime)}

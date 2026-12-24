@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { formatBytes, HISTORY, Rate } from "./tunnelStats";
 
-/** Series colours (validated for the dark surface: lightness band, CVD separation, contrast). */
-export const SENT_COLOR = "#6d8dff";
-export const RECEIVED_COLOR = "#d4881a";
+/** Series colours, per theme in app.css (--series-sent/-received). Both pairs pass the palette checks
+ * (lightness band, CVD separation, contrast): dark #6d8dff/#d4881a on #131720, light #4263eb/#c26a00 on #fff. */
+export const SENT_COLOR = "var(--series-sent)";
+export const RECEIVED_COLOR = "var(--series-received)";
 
 const W = 150;
 const H = 34;

@@ -1,6 +1,22 @@
 import { FormEvent, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, describeTunnel, SessionConfig, SshServer, TunnelConfig } from "../../lib/api";
+import { api, describeTunnel, SessionConfig, SessionProtocol, SshServer, TunnelConfig } from "../../lib/api";
+
+const PROTOCOLS: { id: SessionProtocol; label: string; port: number }[] = [
+  { id: "ssh", label: "SSH", port: 22 },
+  { id: "rdp", label: "RDP", port: 3389 },
+  { id: "vnc", label: "VNC", port: 5900 },
+  { id: "telnet", label: "Telnet", port: 23 },
+  { id: "serial", label: "Serial (COM)", port: 115200 },
+];
+const BAUDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+const serialParam = (params: string | null | undefined, key: string, def: string) =>
+  new URLSearchParams(params ?? "").get(key) ?? def;
+const withParam = (params: string | null | undefined, key: string, value: string) => {
+  const p = new URLSearchParams(params ?? "");
+  p.set(key, value);
+  return p.toString();
+};
 import SshServerFields from "./SshServerFields";
 
 const SESSION_COLORS = [
@@ -38,15 +54,31 @@ export default function SessionDialog({ initial, folders, onSave, onCancel }: Pr
   const selectedTunnels = s.tunnels ?? [];
   const toggleTunnel = (id: string, on: boolean) =>
     set({ tunnels: on ? [...selectedTunnels, id] : selectedTunnels.filter((t) => t !== id) });
-  const jumpChoices = sessions.filter((x) => x.id !== s.id);
+  const jumpChoices = sessions.filter((x) => x.id !== s.id && (x.protocol ?? "ssh") === "ssh");
+  const proto: SessionProtocol = s.protocol ?? "ssh";
+  const rdp = proto !== "ssh";
+  const [ports, setPorts] = useState<[string, string][]>([]);
+  useEffect(() => {
+    if (proto === "serial") api.serialPorts().then(setPorts, () => setPorts([]));
+  }, [proto]);
+  const switchTo = (p: SessionProtocol) => {
+    const oldDefault = PROTOCOLS.find((x) => x.id === proto)?.port;
+    const port = !s.port || s.port === oldDefault ? PROTOCOLS.find((x) => x.id === p)!.port : s.port;
+    set({ protocol: p, port, ...(p === "serial" && proto !== "serial" ? { host: "" } : {}) });
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!s.host.trim() || !s.username.trim()) return setError("Thiếu host hoặc username");
-    if (s.auth === "key" && !s.keyPath) return setError("Hãy chọn private key");
+    if (rdp) {
+      if (!s.host.trim()) return setError(proto === "serial" ? "Chọn cổng COM" : "Thiếu địa chỉ máy");
+    } else {
+      if (!s.host.trim() || !s.username.trim()) return setError("Thiếu host hoặc username");
+      if (s.auth === "key" && !s.keyPath) return setError("Hãy chọn private key");
+    }
     setSaving(true);
     try {
-      await onSave({ ...s, name: s.name.trim() || `${s.username}@${s.host}` });
+      const fallback = proto === "serial" ? `${s.host.trim()} ${s.port}` : rdp ? s.host.trim() : `${s.username}@${s.host}`;
+      await onSave({ ...s, ...(rdp ? { auth: "password" as const } : {}), name: s.name.trim() || fallback });
     } catch (err) {
       setError(String(err));
       setSaving(false);
@@ -56,7 +88,14 @@ export default function SessionDialog({ initial, folders, onSave, onCancel }: Pr
   return (
     <div className="modal-backdrop" onMouseDown={onCancel}>
       <form className="modal" onSubmit={submit} onMouseDown={(e) => e.stopPropagation()}>
-        <h2>{initial.id ? "Sửa session" : initial.host ? "Nhân bản session" : "Session SSH mới"}</h2>
+        <h2>{initial.id ? "Sửa session" : initial.host ? "Nhân bản session" : `Session ${PROTOCOLS.find((p) => p.id === proto)!.label} mới`}</h2>
+        <div className="segmented" style={{ alignSelf: "flex-start" }}>
+          {PROTOCOLS.map((p) => (
+            <button key={p.id} type="button" className={proto === p.id ? "active" : ""} onClick={() => switchTo(p.id)}>
+              {p.label}
+            </button>
+          ))}
+        </div>
         <div className="row">
           <label className="field grow">
             <span>Tên hiển thị</span>
@@ -90,6 +129,119 @@ export default function SessionDialog({ initial, folders, onSave, onCancel }: Pr
           </div>
         </div>
 
+        {rdp ? (
+          proto === "serial" ? (
+            <fieldset>
+              <legend>Cổng serial</legend>
+              <div className="row">
+                <label className="field grow">
+                  <span>Cổng</span>
+                  <input list="serial-ports" className="mono" value={s.host} onChange={(e) => set({ host: e.target.value })} placeholder="COM3" spellCheck={false} />
+                  <datalist id="serial-ports">
+                    {ports.map(([n, d]) => (
+                      <option key={n} value={n}>
+                        {d}
+                      </option>
+                    ))}
+                  </datalist>
+                </label>
+                <label className="field">
+                  <span>Tốc độ (baud)</span>
+                  <select value={s.port} onChange={(e) => set({ port: Number(e.target.value) })}>
+                    {!BAUDS.includes(s.port) && <option value={s.port}>{s.port}</option>}
+                    {BAUDS.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="row">
+                {(
+                  [
+                    ["data", "Data bits", "8", [["8", "8"], ["7", "7"], ["6", "6"], ["5", "5"]]],
+                    ["parity", "Parity", "n", [["n", "None"], ["e", "Even"], ["o", "Odd"]]],
+                    ["stop", "Stop bits", "1", [["1", "1"], ["2", "2"]]],
+                    ["flow", "Flow control", "none", [["none", "None"], ["hw", "RTS/CTS"], ["sw", "XON/XOFF"]]],
+                  ] as [string, string, string, [string, string][]][]
+                ).map(([key, label, def, opts]) => (
+                  <label key={key} className="field grow">
+                    <span>{label}</span>
+                    <select value={serialParam(s.serialParams, key, def)} onChange={(e) => set({ serialParams: withParam(s.serialParams, key, e.target.value) })}>
+                      {opts.map(([v, l]) => (
+                        <option key={v} value={v}>
+                          {l}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+              <p className="help">
+                {ports.length ? "Cổng đang có: " + ports.map(([n, d]) => (d ? `${n} (${d})` : n)).join(", ") : "Không thấy cổng COM nào (cắm cáp USB-serial rồi mở lại hộp thoại)."}
+              </p>
+            </fieldset>
+          ) : proto === "rdp" ? (
+            <fieldset>
+              <legend>Máy Windows</legend>
+              <div className="row">
+                <label className="field grow">
+                  <span>Địa chỉ</span>
+                  <input className="mono" value={s.host} onChange={(e) => set({ host: e.target.value })} placeholder="192.168.1.10 hoặc pc.company.local" spellCheck={false} />
+                </label>
+                <label className="field" style={{ width: 90 }}>
+                  <span>Port</span>
+                  <input type="number" value={s.port} onChange={(e) => set({ port: Number(e.target.value) || 3389 })} />
+                </label>
+              </div>
+              <div className="row">
+                <label className="field grow">
+                  <span>Tài khoản</span>
+                  <input value={s.username} onChange={(e) => set({ username: e.target.value })} placeholder="DOMAIN\\user hoặc user (trống: hỏi khi kết nối)" spellCheck={false} />
+                </label>
+                <label className="field grow">
+                  <span>Mật khẩu</span>
+                  <input type="password" value={s.password ?? ""} onChange={(e) => set({ password: e.target.value })} placeholder="Trống: Windows hỏi khi kết nối" />
+                </label>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={!!s.rdpFullscreen} onChange={(e) => set({ rdpFullscreen: e.target.checked })} />
+                Toàn màn hình
+              </label>
+              <p className="help">
+                Mở bằng Remote Desktop Connection của Windows (mstsc). Mật khẩu được giao cho Windows Credential Manager (mục TERMSRV/địa chỉ) để mstsc tự đăng nhập. Muốn đi qua mạng nội bộ, tạo tunnel local (vd 127.0.0.1:13389 → máy:3389) rồi đặt địa chỉ là 127.0.0.1 port 13389.
+              </p>
+            </fieldset>
+          ) : (
+            <fieldset>
+              <legend>{proto === "vnc" ? "Máy VNC" : "Máy Telnet"}</legend>
+              <div className="row">
+                <label className="field grow">
+                  <span>Địa chỉ</span>
+                  <input className="mono" value={s.host} onChange={(e) => set({ host: e.target.value })} placeholder="192.168.1.1" spellCheck={false} />
+                </label>
+                <label className="field" style={{ width: 90 }}>
+                  <span>Port</span>
+                  <input type="number" value={s.port} onChange={(e) => set({ port: Number(e.target.value) || 0 })} />
+                </label>
+              </div>
+              {proto === "vnc" && (
+                <label className="field">
+                  <span>Mật khẩu VNC (chỉ TightVNC nhận tự động)</span>
+                  <input type="password" value={s.password ?? ""} onChange={(e) => set({ password: e.target.value })} />
+                </label>
+              )}
+              <p className="help">
+                {proto === "vnc"
+                  ? "Mở bằng phần mềm xem VNC đã cài (RealVNC, TightVNC, UltraVNC, TigerVNC, TurboVNC)."
+                  : "Telnet không mã hoá: chỉ dùng cho thiết bị mạng nội bộ (switch, router cũ). Mở trong một tab terminal."}
+              </p>
+            </fieldset>
+          )
+
+        ) : (
+          <>
         <fieldset>
           <legend>SSH server</legend>
           <SshServerFields
@@ -206,6 +358,9 @@ export default function SessionDialog({ initial, folders, onSave, onCancel }: Pr
           />
           SFTP tự chuyển theo thư mục của terminal (cd đến đâu, panel SFTP mở thư mục đó)
         </label>
+
+          </>
+        )}
 
         {error && <div className="alert">{error}</div>}
 

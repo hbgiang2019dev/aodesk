@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../../ui/Icon";
 import { confirmDialog } from "../../ui/Confirm";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open as openFile, save } from "@tauri-apps/plugin-dialog";
+import { api } from "../../lib/api";
+import { runScript, ScriptOutcome, ScriptRequest, TestResult } from "./scripts";
+import { exportEnvironment, exportPostman, importPostman } from "./postman";
+import { addHistory, clearHistory, HISTORY_EVENT, HistoryEntry, loadHistory, removeHistory } from "./history";
+import CookiesDialog from "./CookiesDialog";
+import RunnerDialog from "./RunnerDialog";
+import { OPEN_REQUEST_EVENT } from "../../app/CommandPalette";
+import CodeDialog from "./CodeDialog";
+import WsPanel from "./WsPanel";
 import {
   ApiRequest,
   apiStore,
+  KV,
   fromCurl,
   http,
   HttpResponse,
@@ -31,6 +41,10 @@ export interface RunState {
   loading: boolean;
   response?: HttpResponse;
   error?: string;
+  /** Results of pm.test(...) and console output of the scripts. */
+  tests?: TestResult[];
+  logs?: string[];
+  scriptError?: string;
 }
 
 const WS_KEY = "aotun.api.workspace";
@@ -92,6 +106,23 @@ export default function ApiPage() {
   const [showWs, setShowWs] = useState(false);
   const [error, setError] = useState("");
   const [split, setSplit] = useState(0.5);
+  const [sideView, setSideView] = useState<"tree" | "history">("tree");
+  const [showCookies, setShowCookies] = useState(false);
+  /** Runner open for this folder ("" = whole workspace). */
+  const [runnerFolder, setRunnerFolder] = useState<string | null>(null);
+  const [codeFor, setCodeFor] = useState<ApiRequest | null>(null);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+  const [historyTick, setHistoryTick] = useState(0);
+  useEffect(() => {
+    const on = () => setHistoryTick((n) => n + 1);
+    window.addEventListener(HISTORY_EVENT, on);
+    return () => window.removeEventListener(HISTORY_EVENT, on);
+  }, []);
   const saveTimer = useRef<number>(undefined);
   const mainRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +177,31 @@ export default function ApiPage() {
 
   const tree = useMemo(() => (ws ? buildTree(ws) : null), [ws]);
 
+  // Command palette: open a request, switching workspace first if needed.
+  const pendingOpen = useRef<string | null>(null);
+  const openReqRef = useRef<(id: string) => void>(() => {});
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { wsId: w, reqId } = (e as CustomEvent<{ wsId: string; reqId: string }>).detail;
+      if (w === ws?.id) openReqRef.current(reqId);
+      else {
+        pendingOpen.current = reqId;
+        setWsId(w);
+      }
+    };
+    window.addEventListener(OPEN_REQUEST_EVENT, on);
+    return () => window.removeEventListener(OPEN_REQUEST_EVENT, on);
+  });
+  useEffect(() => {
+    const id = pendingOpen.current;
+    if (!id || !ws?.requests.some((r) => r.id === id)) return;
+    pendingOpen.current = null;
+    // After this workspace's saved tabs were restored.
+    const t = window.setTimeout(() => openReqRef.current(id), 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws?.id]);
+
 
   if (!workspaces || !ws || !tree) {
     return <div className="api-page">{error ? <div className="alert">{error}</div> : <div className="side-empty">Đang tải…</div>}</div>;
@@ -158,6 +214,8 @@ export default function ApiPage() {
     setTabs((t) => (t.includes(id) ? t : [...t, id]));
     setActiveId(id);
   };
+
+  openReqRef.current = openReq;
 
   const closeTab = (id: string) => {
     const i = tabs.indexOf(id);
@@ -303,15 +361,151 @@ export default function ApiPage() {
   };
 
   // ---- Sending ----
-  const send = async (r: ApiRequest) => {
-    const p = prepare(r, ws);
-    if (!p.url) return setRuns((s) => ({ ...s, [r.id]: { loading: false, error: "Chưa nhập URL" } }));
-    setRuns((s) => ({ ...s, [r.id]: { ...s[r.id], loading: true, error: undefined } }));
+  /** Proxy URL for the workspace; a SOCKS tunnel is started when it isn't running. */
+  const proxyUrl = async (w: Workspace): Promise<string | null> => {
+    const p = w.proxy?.trim();
+    if (!p) return null;
+    if (!p.startsWith("tunnel:")) return p;
+    const id = p.slice("tunnel:".length);
+    const t = (await api.listTunnels()).find((x) => x.id === id);
+    if (!t) throw new Error("Tunnel dùng làm proxy của workspace không còn: chọn lại trong Biến & environment → Kết nối");
+    const st = (await api.tunnelStatuses())[id];
+    if (st?.state !== "running") {
+      await api.startTunnel(id);
+      for (let i = 0; i < 40 && (await api.tunnelStatuses())[id]?.state === "connecting"; i++) await new Promise((r) => setTimeout(r, 250));
+    }
+    const host = !t.bindHost || t.bindHost === "0.0.0.0" ? "127.0.0.1" : t.bindHost;
+    return `socks5h://${host}:${t.bindPort}`;
+  };
+
+  /** Keeps variables set by scripts (pm.environment.set…) in the workspace. */
+  const applyVarChanges = (w: Workspace, changes: ScriptOutcome["changes"]): Workspace => {
+    if (!changes.length) return w;
+    const write = (list: KV[], key: string, value: string | null) =>
+      value === null
+        ? list.filter((v) => v.key !== key)
+        : list.some((v) => v.key === key)
+          ? list.map((v) => (v.key === key ? { ...v, value, enabled: true } : v))
+          : [...list, { key, value, enabled: true }];
+    let next = w;
+    for (const c of changes) {
+      const env = next.envs.find((e) => e.id === next.activeEnv);
+      if (c.scope === "environment" && env) next = { ...next, envs: next.envs.map((e) => (e === env ? { ...e, vars: write(e.vars, c.key, c.value) } : e)) };
+      else next = { ...next, vars: write(next.vars, c.key, c.value) };
+    }
+    return next;
+  };
+
+  /**
+   * Runs one request with its scripts, starting from workspace state `wsIn`. Returns the result and
+   * the workspace with the scripts' variable changes (the runner chains them from one request to the next).
+   */
+  const execute = async (r: ApiRequest, wsIn: Workspace): Promise<{ run: RunState; ws: Workspace }> => {
+    const logs: string[] = [];
+    const tests: TestResult[] = [];
+    const scriptErrors: string[] = [];
+    const enabledMap = (list: KV[]) => new Map(list.filter((v) => v.enabled && v.key.trim()).map((v) => [v.key.trim(), v.value]));
+    const envMap = enabledMap(wsIn.envs.find((e) => e.id === wsIn.activeEnv)?.vars ?? []);
+    const collMap = enabledMap(wsIn.vars);
+    const local = new Map<string, string>();
+    const sreq: ScriptRequest = { method: r.method, url: r.url, headers: [], body: r.body };
+    let wsNow = wsIn;
+    const conn = async () => ({ cookieJar: wsIn.cookies === false ? null : wsIn.id, proxy: await proxyUrl(wsNow) });
+    let subId = 0;
+    // pm.sendRequest: variables are already resolved by the script API.
+    const sendRequest = async (q: ScriptRequest) =>
+      http.send(`__pm_send_${subId++ % 4}`, { method: q.method || "GET", url: q.url, headers: q.headers, body: q.body ? { kind: "text", text: q.body } : { kind: "none" } }, r, await conn());
+    const runAll = async (codes: (string | undefined)[], label: string, response?: HttpResponse) => {
+      for (const code of codes) {
+        if (!code?.trim()) continue;
+        const o = await runScript(code, { env: envMap, collection: collMap, local, request: sreq, response, sendRequest });
+        logs.push(...o.logs);
+        tests.push(...o.tests);
+        if (o.error) scriptErrors.push(`${label}: ${o.error}`);
+        if (o.changes.length) {
+          wsNow = applyVarChanges(wsNow, o.changes);
+          const ch = o.changes;
+          updateWs((w) => applyVarChanges(w, ch));
+        }
+      }
+    };
+    await runAll([wsIn.preScript, r.preScript], "Script trước khi gửi");
+    // Variables set with pm.variables.set apply to this send only: they override everything.
+    const localKv: KV[] = [...local].map(([key, value]) => ({ key, value, enabled: true }));
+    const forSend: Workspace = localKv.length
+      ? wsNow.activeEnv
+        ? { ...wsNow, envs: wsNow.envs.map((e) => (e.id === wsNow.activeEnv ? { ...e, vars: [...e.vars, ...localKv] } : e)) }
+        : { ...wsNow, vars: [...wsNow.vars, ...localKv] }
+      : wsNow;
+    const p = prepare({ ...r, method: (sreq.method.toUpperCase() as ApiRequest["method"]) || r.method, url: sreq.url, body: sreq.body }, forSend);
+    for (const [k, v] of sreq.headers) {
+      const i = p.headers.findIndex(([h]) => h.toLowerCase() === k.toLowerCase());
+      if (i >= 0) p.headers[i] = [k, v];
+      else p.headers.push([k, v]);
+    }
+    const entry: HistoryEntry = { id: uid(), at: Date.now(), reqId: r.id, name: r.name, method: p.method, url: p.url, request: structuredClone(r) };
+    const finish = (run: RunState) => {
+      const full: RunState = { ...run, tests, logs, scriptError: scriptErrors.join("\n") || undefined };
+      const pass = tests.filter((t) => t.pass).length;
+      addHistory(wsIn.id, { ...entry, status: run.response?.status, timeMs: run.response?.timeMs, error: run.error, tests: tests.length ? { pass, fail: tests.length - pass } : undefined });
+      return { run: full, ws: wsNow };
+    };
+    if (!p.url) return finish({ loading: false, error: "Chưa nhập URL" });
     try {
-      const response = await http.send(r.id, p, r);
-      setRuns((s) => ({ ...s, [r.id]: { loading: false, response } }));
+      const response = await http.send(r.id, p, r, await conn());
+      await runAll([wsIn.testScript, r.testScript], "Script test", response);
+      return finish({ loading: false, response });
     } catch (e) {
-      setRuns((s) => ({ ...s, [r.id]: { loading: false, error: String(e) } }));
+      return finish({ loading: false, error: String(e instanceof Error ? e.message : e) });
+    }
+  };
+
+  const send = async (r: ApiRequest) => {
+    setRuns((s) => ({ ...s, [r.id]: { ...s[r.id], loading: true, error: undefined } }));
+    const { run } = await execute(r, ws);
+    setRuns((s) => ({ ...s, [r.id]: run }));
+  };
+
+  /** Opens a request from the history: the original when it still exists, else a copy. */
+  const openHistory = (h: HistoryEntry) => {
+    if (ws.requests.some((r) => r.id === h.reqId)) openReq(h.reqId);
+    else addRequest({ ...structuredClone(h.request), id: uid(), name: h.name + " (lịch sử)" });
+  };
+
+  // ---- Postman ----
+  const importFromPostman = async () => {
+    const picked = await openFile({ multiple: true, title: "Chọn file collection / environment của Postman", filters: [{ name: "Postman JSON", extensions: ["json"] }] });
+    const files = !picked ? [] : Array.isArray(picked) ? picked : [picked];
+    const done: string[] = [];
+    for (const f of files) {
+      try {
+        const res = importPostman(await api.readText(f));
+        if (res.kind === "collection") {
+          setAll((list) => [...list, res.workspace]);
+          setWsId(res.workspace.id);
+          done.push(`workspace "${res.workspace.name}" (${res.requests} request)`);
+        } else {
+          updateWs((w) => ({ ...w, envs: [...w.envs, res.env], activeEnv: w.activeEnv ?? res.env.id }));
+          done.push(`environment "${res.env.name}"`);
+        }
+      } catch (e) {
+        setError(`${f}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    if (done.length) setNotice("Đã import " + done.join(", "));
+  };
+
+  const exportToPostman = async () => {
+    const safe = (s: string) => s.replace(/[\\/:*?"<>|]/g, "_");
+    const path = await save({ title: "Export sang Postman (collection v2.1)", defaultPath: `${safe(ws.name)}.postman_collection.json`, filters: [{ name: "Postman collection", extensions: ["json"] }] });
+    if (!path) return;
+    try {
+      await api.writeText(path, exportPostman(ws));
+      const dir = path.slice(0, Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);
+      for (const env of ws.envs) await api.writeText(`${dir}${safe(ws.name)} - ${safe(env.name)}.postman_environment.json`, exportEnvironment(env));
+      setNotice(`Đã export collection${ws.envs.length ? ` và ${ws.envs.length} environment` : ""} vào ${dir}`);
+    } catch (e) {
+      setError(String(e));
     }
   };
 
@@ -329,6 +523,7 @@ export default function ApiPage() {
       { label: "Đổi tên", onClick: () => renameReq(r), separator: true },
       { label: "Nhân bản", onClick: () => duplicateReq(r) },
       { label: "Copy dạng cURL", onClick: () => copyCurl(r) },
+      { label: "Xem code (curl, fetch, Python…)", onClick: () => setCodeFor(r) },
       { label: "Xoá", onClick: () => deleteReq(r), danger: true, separator: true },
     ]);
 
@@ -337,6 +532,7 @@ export default function ApiPage() {
       { label: "Request mới", onClick: () => createRequest(node.path) },
       { label: "Import cURL vào đây", onClick: () => importCurl(node.path) },
       { label: "Thư mục con", onClick: () => newFolder(node.path) },
+      { label: "Chạy cả thư mục (Runner)…", onClick: () => setRunnerFolder(node.path) },
       { label: "Đổi tên", onClick: () => renameFolder(node), separator: true },
       { label: "Xoá thư mục", onClick: () => deleteFolder(node), danger: true },
     ]);
@@ -428,7 +624,11 @@ export default function ApiPage() {
               openMenu(e, [
                 { label: "Workspace mới", onClick: createWorkspace },
                 { label: "Đổi tên workspace", onClick: renameWorkspace },
-                { label: "Biến, environment, header, auth…", onClick: () => setShowWs(true) },
+                { label: "Biến, environment, header, auth, script, proxy…", onClick: () => setShowWs(true) },
+                { label: "Cookie đã lưu…", onClick: () => setShowCookies(true) },
+                { label: "Chạy cả collection (Runner)…", onClick: () => setRunnerFolder(""), separator: true },
+                { label: "Import từ Postman (collection / environment)…", onClick: importFromPostman, separator: true },
+                { label: "Export sang Postman…", onClick: exportToPostman },
                 { label: "Xoá workspace", onClick: deleteWorkspace, danger: true, separator: true },
               ])
             }
@@ -441,6 +641,14 @@ export default function ApiPage() {
             cURL
           </button>
         </div>
+        <div className="segmented api-side-switch">
+          <button className={sideView === "tree" ? "active" : ""} onClick={() => setSideView("tree")}>Collection</button>
+          <button className={sideView === "history" ? "active" : ""} onClick={() => setSideView("history")}>Lịch sử</button>
+        </div>
+        {sideView === "history" ? (
+          <HistoryList key={historyTick} wsId={ws.id} onOpen={openHistory} exists={(id) => ws.requests.some((r) => r.id === id)} />
+        ) : (
+        <>
         <div className="search-box">
           <Icon name="search" size={14} />
           <input className="search" placeholder="Tìm request…" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -461,7 +669,8 @@ export default function ApiPage() {
             </>
           )}
         </div>
-
+        </>
+        )}
       </CollapsibleSide>
 
       <div className="api-main">
@@ -511,10 +720,17 @@ export default function ApiPage() {
                 </option>
               ))}
             </select>
+            {ws.proxy?.trim() && <span className="api-proxy-pill" title={"Gửi qua proxy: " + ws.proxy}>proxy</span>}
+            <button title="Cookie đã lưu của workspace" onClick={() => setShowCookies(true)}><Icon name="cookie" size={15} /></button>
             <button title="Biến & environment" onClick={() => setShowWs(true)}><Icon name="settings" size={15} /></button>
           </div>
         </div>
 
+        {notice && (
+          <div className="ok-msg api-notice" onClick={() => setNotice("")}>
+            <Icon name="check" size={14} /> {notice}
+          </div>
+        )}
         {error && (
           <div className="alert api-alert" onClick={() => setError("")} title="Bấm để ẩn">
             {error}
@@ -539,14 +755,28 @@ export default function ApiPage() {
                   else if (patch.params !== undefined && patch.url === undefined) patch.url = urlWithParams(active.url, patch.params);
                   updateReq(active.id, patch);
                 }}
-                onSend={() => send(active)}
+                onSend={() => (/^wss?:\/\//i.test(active.url.trim()) ? setNotice("Request WebSocket: dùng nút Kết nối / Gửi tin ở khung bên phải") : send(active))}
                 onCancel={() => http.cancel(active.id)}
                 onCopyCurl={() => copyCurl(active)}
+                onShowCode={() => setCodeFor(active)}
+                onPasteCurl={(cmd) => {
+                  try {
+                    const { id: _id, name: _name, folder: _folder, ...parsed } = fromCurl(cmd, active.folder);
+                    updateReq(active.id, parsed);
+                    setNotice("Đã điền request từ lệnh cURL");
+                  } catch (e) {
+                    setError(String(e instanceof Error ? e.message : e));
+                  }
+                }}
               />
             </div>
             <div className="api-gutter" onPointerDown={startSplit} />
             <div className="api-res-pane" style={{ flex: `${1 - split} 1 0` }}>
-              <ResponseView run={runs[active.id]} onSave={() => saveBody(active)} />
+              {/^wss?:\/\//i.test(active.url.trim()) ? (
+                <WsPanel req={active} ws={ws} onChange={(patch) => updateReq(active.id, patch)} />
+              ) : (
+                <ResponseView run={runs[active.id]} onSave={() => saveBody(active)} />
+              )}
             </div>
           </div>
         ) : (
@@ -559,6 +789,7 @@ export default function ApiPage() {
               <div className="toolbar" style={{ justifyContent: "center" }}>
                 <button className="primary" onClick={() => createRequest("")}><Icon name="plus" size={14} /> Request mới</button>
                 <button onClick={() => importCurl("")}>Import cURL</button>
+                <button onClick={importFromPostman}>Import Postman</button>
                 <button onClick={() => setShowWs(true)}>Biến & environment</button>
               </div>
             </div>
@@ -566,7 +797,80 @@ export default function ApiPage() {
         )}
       </div>
 
+      {runnerFolder !== null && (
+        <RunnerDialog
+          ws={ws}
+          folder={runnerFolder}
+          execute={execute}
+          onResult={(id, run) => setRuns((s) => ({ ...s, [id]: run }))}
+          onOpen={(id) => {
+            setRunnerFolder(null);
+            openReq(id);
+          }}
+          onClose={() => setRunnerFolder(null)}
+        />
+      )}
+      {codeFor && <CodeDialog req={codeFor} ws={ws} onClose={() => setCodeFor(null)} />}
+      {showCookies && <CookiesDialog wsId={ws.id} wsName={ws.name} onClose={() => setShowCookies(false)} />}
       {showWs && <WorkspaceDialog ws={ws} onChange={(next) => updateWs(() => next)} onClose={() => setShowWs(false)} />}
     </div>
+  );
+}
+
+function ago(t: number) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return "vừa xong";
+  if (s < 3600) return `${Math.floor(s / 60)} phút trước`;
+  if (s < 86400) return `${Math.floor(s / 3600)} giờ trước`;
+  return new Date(t).toLocaleDateString("vi-VN");
+}
+
+/** Requests sent from this workspace, newest first. */
+function HistoryList({ wsId, onOpen, exists }: { wsId: string; onOpen: (h: HistoryEntry) => void; exists: (reqId: string) => boolean }) {
+  const [q, setQ] = useState("");
+  const list = loadHistory(wsId).filter((h) => !q || (h.url + " " + h.name).toLowerCase().includes(q.toLowerCase()));
+  const statusCls = (h: HistoryEntry) => (h.error ? "bad" : !h.status ? "" : h.status < 300 ? "ok" : h.status < 400 ? "warn" : "bad");
+  return (
+    <>
+      <div className="search-box">
+        <Icon name="search" size={14} />
+        <input className="search" placeholder="Tìm trong lịch sử…" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      <div className="session-list api-history">
+        {list.map((h) => (
+          <div
+            key={h.id}
+            className="api-hist-row"
+            title={`${h.method} ${h.url}\n${new Date(h.at).toLocaleString("vi-VN")}${h.error ? "\n" + h.error : ""}${exists(h.reqId) ? "" : "\n(request gốc đã xoá: mở sẽ tạo bản sao)"}`}
+            onClick={() => onOpen(h)}
+            onContextMenu={(e) =>
+              openMenu(e, [
+                { label: "Mở", onClick: () => onOpen(h) },
+                { label: "Copy URL", onClick: () => navigator.clipboard.writeText(h.url) },
+                { label: "Xoá khỏi lịch sử", onClick: () => removeHistory(wsId, h.id), danger: true, separator: true },
+              ])
+            }
+          >
+            <div className="api-hist-line">
+              <MethodBadge method={h.method} />
+              <span className="api-hist-url">{h.url.replace(/^https?:\/\//, "")}</span>
+            </div>
+            <div className="api-hist-meta">
+              <span className={"api-hist-status " + statusCls(h)}>{h.error ? "lỗi" : h.status ?? "—"}</span>
+              {h.timeMs !== undefined && <span>{h.timeMs} ms</span>}
+              {h.tests && <span className={h.tests.fail ? "bad" : "ok"}>test {h.tests.pass}/{h.tests.pass + h.tests.fail}</span>}
+              <span className="spacer" />
+              <span>{ago(h.at)}</span>
+            </div>
+          </div>
+        ))}
+        {list.length === 0 && <div className="side-empty">{q ? "Không tìm thấy." : "Chưa gửi request nào."}</div>}
+      </div>
+      {list.length > 0 && !q && (
+        <button className="link-btn api-hist-clear" onClick={() => clearHistory(wsId)}>
+          Xoá toàn bộ lịch sử
+        </button>
+      )}
+    </>
   );
 }

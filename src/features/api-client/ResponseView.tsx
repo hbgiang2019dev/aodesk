@@ -29,7 +29,7 @@ function highlightJson(text: string): ReactNode[] {
 }
 
 export default function ResponseView({ run, onSave }: { run?: RunState; onSave: () => void }) {
-  const [view, setView] = useState<"pretty" | "raw" | "headers">("pretty");
+  const [view, setView] = useState<"pretty" | "raw" | "headers" | "tests">("pretty");
   const [copied, setCopied] = useState(false);
   const res = run?.response;
 
@@ -48,7 +48,13 @@ export default function ResponseView({ run, onSave }: { run?: RunState; onSave: 
 
   if (!run) return <div className="res-empty muted">Bấm Gửi (hoặc Ctrl+Enter) để xem response.</div>;
   if (run.loading && !res) return <div className="res-empty muted">Đang gửi…</div>;
-  if (run.error) return <div className="res-empty"><div className="alert">{run.error}</div></div>;
+  if (run.error)
+    return (
+      <div className="res-empty">
+        <div className="alert">{run.error}</div>
+        <TestsPanel run={run} />
+      </div>
+    );
   if (!res) return null;
 
   const cls = res.status < 300 ? "ok" : res.status < 400 ? "redirect" : "fail";
@@ -71,6 +77,17 @@ export default function ResponseView({ run, onSave }: { run?: RunState; onSave: 
               {v === "pretty" ? "Pretty" : v === "raw" ? "Raw" : `Headers (${res.headers.length})`}
             </button>
           ))}
+          {hasScriptOutput(run) && (
+            <button className={"subtab" + (view === "tests" ? " active" : "")} onClick={() => setView("tests")}>
+              Test{" "}
+              {!!run.tests?.length && (
+                <span className={"test-count " + (run.tests.every((t) => t.pass) ? "ok" : "bad")}>
+                  {run.tests.filter((t) => t.pass).length}/{run.tests.length}
+                </span>
+              )}
+              {run.scriptError && <span className="test-count bad">!</span>}
+            </button>
+          )}
         </div>
         <button
           onClick={() => {
@@ -87,7 +104,9 @@ export default function ResponseView({ run, onSave }: { run?: RunState; onSave: 
       </div>
       {res.url && <div className="res-url mono muted" title="URL cuối (sau redirect)">{res.url}</div>}
       <div className="res-body">
-        {view === "headers" ? (
+        {view === "tests" ? (
+          <TestsPanel run={run} />
+        ) : view === "headers" ? (
           <table className="res-headers mono">
             <tbody>
               {res.headers.map(([k, v], i) => (
@@ -107,6 +126,31 @@ export default function ResponseView({ run, onSave }: { run?: RunState; onSave: 
           </pre>
         )}
       </div>
+    </div>
+  );
+}
+
+const hasScriptOutput = (run: RunState) => !!(run.tests?.length || run.logs?.length || run.scriptError);
+
+/** pm.test results, script errors and console output. */
+function TestsPanel({ run }: { run: RunState }) {
+  if (!hasScriptOutput(run)) return null;
+  return (
+    <div className="tests-panel">
+      {run.scriptError && <div className="alert small">{run.scriptError}</div>}
+      {run.tests?.map((t, i) => (
+        <div key={i} className={"test-row " + (t.pass ? "ok" : "bad")}>
+          <span className="test-mark">{t.pass ? "✓" : "✗"}</span>
+          <span>{t.name}</span>
+          {t.error && <span className="test-err">{t.error}</span>}
+        </div>
+      ))}
+      {!!run.logs?.length && (
+        <>
+          <div className="tests-title">Console</div>
+          <pre className="mono test-logs">{run.logs.join("\n")}</pre>
+        </>
+      )}
     </div>
   );
 }

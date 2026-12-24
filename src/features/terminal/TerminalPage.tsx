@@ -1,7 +1,8 @@
 import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { OPEN_SESSION_EVENT } from "../../app/CommandPalette";
 import Icon, { IconName, Logo } from "../../ui/Icon";
 import { confirmDialog } from "../../ui/Confirm";
-import { api, ImportCandidate, newSession, Secrets, SessionConfig } from "../../lib/api";
+import { api, ImportCandidate, newSession, Secrets, SessionConfig, sessionShellUrl } from "../../lib/api";
 import CollapsibleSide, { SideCollapseButton } from "../../ui/CollapsibleSide";
 import SessionDialog from "../sessions/SessionDialog";
 import SessionTree from "../sessions/SessionTree";
@@ -337,7 +338,27 @@ export default function TerminalPage() {
     return secrets;
   }
 
+  // Command palette: connect a session by id.
+  const connectRef = useRef<(s: SessionConfig) => void>(() => {});
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      api.listSessions().then((list) => {
+        const s = list.find((x) => x.id === id);
+        if (s) connectRef.current(s);
+      });
+    };
+    window.addEventListener(OPEN_SESSION_EVENT, on);
+    return () => window.removeEventListener(OPEN_SESSION_EVENT, on);
+  }, []);
+
   async function connect(s: SessionConfig) {
+    if (s.protocol === "rdp" || s.protocol === "vnc") {
+      (s.protocol === "rdp" ? api.openRdp(s.id) : api.openVnc(s.id)).catch((e) => setError(String(e)));
+      return;
+    }
+    const url = sessionShellUrl(s);
+    if (url) return openLocal(s.name, url);
     const secrets = await collectSecrets(s);
     if (!secrets) return;
     const tab: Tab = {
@@ -352,6 +373,8 @@ export default function TerminalPage() {
     setTabs((ts) => [...ts, tab]);
     place(tab.id);
   }
+
+  connectRef.current = connect;
 
   function openLocal(label: string, shell: string, groupId?: string) {
     const tab: Tab = { id: crypto.randomUUID(), kind: "local", title: label, shell, status: "connecting", attempt: 0 };
@@ -806,6 +829,7 @@ export default function TerminalPage() {
                 localDir={localDir}
                 onLocalChanged={() => setLocalRefresh((n) => n + 1)}
                 register={registerSftp}
+                bookmarkKey={t.sessionId}
               />
             ))}
             {!showSftpFor && (
