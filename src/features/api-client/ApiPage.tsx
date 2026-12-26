@@ -31,6 +31,7 @@ import {
 } from "./apiClient";
 import { startPointerDrag } from "../../lib/drag";
 import { openMenu } from "../../ui/ContextMenu";
+import { closeTabItems } from "../../ui/tabMenu";
 import { ask } from "../../ui/Prompt";
 import WorkspaceDialog from "./WorkspaceDialog";
 import CollapsibleSide, { SideCollapseButton } from "../../ui/CollapsibleSide";
@@ -686,11 +687,14 @@ export default function ApiPage() {
                   onClick={() => setActiveId(id)}
                   onAuxClick={(e) => e.button === 1 && closeTab(id)}
                   onContextMenu={(e) =>
-                    openMenu(e, [
-                      { label: "Đóng", onClick: () => closeTab(id) },
-                      { label: "Đóng các tab khác", onClick: () => (setTabs([id]), setActiveId(id)) },
-                      { label: "Đóng tất cả", onClick: () => (setTabs([]), setActiveId(null)) },
-                    ])
+                    openMenu(
+                      e,
+                      closeTabItems(tabs, id, (ids) => {
+                        const next = tabs.filter((t) => !ids.includes(t));
+                        setTabs(next);
+                        if (activeId && ids.includes(activeId)) setActiveId(ids.includes(id) ? next[Math.min(tabs.indexOf(id), next.length - 1)] ?? null : id);
+                      }),
+                    )
                   }
                   title={r.url}
                 >

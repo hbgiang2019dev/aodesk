@@ -76,3 +76,18 @@ Danh sách ghi lại ngày 2026-12-22. Đánh dấu [x] khi xong.
 - MSI dùng lại UpgradeCode `{E64E1728-43B2-5E7F-A5F0-68F1F6E6BF3E}` của bản aotun cũ (tauri.conf.json → bundle.windows.wix.upgradeCode). Mỗi bản phát hành phải tăng version.
 - Khoá ký bản cập nhật: C:\Users\Admin\.tauri\aodesk-updater.key (không mật khẩu, KHÔNG đưa vào git). Mất khoá thì các bản đã cài không nhận cập nhật được nữa: phải sao lưu. Public key nằm trong tauri.conf.json → plugins.updater.pubkey.
 - Logo gốc: src-tauri/icons/aodesk.svg; tạo lại bộ icon: `pnpm tauri icon src-tauri/icons/aodesk.svg`.
+
+## 9. Đợt 0.4 (tự lên kế hoạch)
+- [x] Database client (như Navicat): MySQL/MariaDB, PostgreSQL, SQLite; đi qua session SSH; cây database/bảng; tab SQL (Ctrl+Enter chạy đoạn chọn, nhiều kết quả); xem/sửa/xoá/thêm dòng (bảng có khoá chính, chạy trong transaction); cấu trúc, DDL; xuất CSV/JSON/INSERT; cảnh báo UPDATE/DELETE không WHERE
+- [x] Macro: script lệnh chạy nền trên nhiều server (mỗi server một shell, biết mã thoát), hoặc gõ vào tab terminal; # wait / expect / ask / secret / confirm / begin…end; ghi macro từ terminal; lên lịch tự chạy; có trong Ctrl+K
+- [x] Quản lý khoá SSH: tạo khoá ed25519/RSA, chép public key lên server (ssh-copy-id), xem fingerprint
+- [x] Tài nguyên server (CPU, RAM, ổ đĩa, uptime) ở thanh dưới tab SSH
+- [x] Docker qua SSH: danh sách container, start/stop/restart, log, mở shell vào container
+- [x] Lịch sử lệnh theo session, tìm và chạy lại; trigger (output khớp → gửi lệnh / thông báo)
+- [x] Redis trong Database client
+- [x] Oracle (qua Oracle Instant Client): service name / SID, schema, PL/SQL, DDL, function/procedure/package
+- [x] Database: chọn loại DB dạng danh sách có logo; cây Bảng / View / Function; gợi ý từ khoá, bảng, cột khi viết SQL; SQL Generator (chuột phải bảng); chọn schema cho tab SQL (PostgreSQL)
+- [x] Bảng dữ liệu kiểu Excel: chọn vùng, Ctrl+A/C/V, nhiều dòng, sửa trực tiếp, thêm dòng ngay trong bảng, nhân bản dòng, Ctrl+S lưu; bảng không có khoá chính sửa theo ctid/rowid/ROWID; độ rộng cột kéo được; chỉ vẽ dòng đang thấy (đỡ RAM)
+- [x] Sửa cấu trúc bảng (thêm/đổi tên/đổi kiểu/NULL/mặc định/xoá cột → ALTER TABLE)
+- [x] Giao diện: Tunnels / Công cụ / Cài đặt mở dạng bảng nổi; menu chuột phải có menu con; menu đóng tab (khác, tất cả, trái, phải)
+- [ ] Bản tiếng Anh (i18n)

@@ -1,4 +1,9 @@
+import type { Page } from "./App";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { loadMacros, Macro } from "../features/macros/macroScript";
+import { runBackground } from "../features/macros/runner";
+import { askVars } from "../features/macros/askVars";
+import { confirmDialog } from "../ui/Confirm";
 import { api, SessionConfig, TunnelConfig, TunnelStatus } from "../lib/api";
 import { apiStore, Workspace } from "../features/api-client/apiClient";
 import Icon, { IconName } from "../ui/Icon";
@@ -34,7 +39,7 @@ function score(q: string, text: string): number {
 }
 
 /** Ctrl+K (or Ctrl+P): jump to a page, connect a session, start/stop a tunnel, open an API request. */
-export default function CommandPalette({ goto }: { goto: (page: "terminal" | "tunnels" | "api" | "tools" | "settings") => void }) {
+export default function CommandPalette({ goto }: { goto: (page: Page) => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -42,6 +47,7 @@ export default function CommandPalette({ goto }: { goto: (page: "terminal" | "tu
   const [tunnels, setTunnels] = useState<TunnelConfig[]>([]);
   const [statuses, setStatuses] = useState<Record<string, TunnelStatus>>({});
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [macros, setMacros] = useState<Macro[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -68,6 +74,7 @@ export default function CommandPalette({ goto }: { goto: (page: "terminal" | "tu
     api.listTunnels().then(setTunnels, () => {});
     api.tunnelStatuses().then(setStatuses, () => {});
     apiStore.load().then(setWorkspaces, () => {});
+    loadMacros().then(setMacros, () => {});
   }, [open]);
 
   const items = useMemo<Item[]>(() => {
@@ -77,6 +84,8 @@ export default function CommandPalette({ goto }: { goto: (page: "terminal" | "tu
         ["terminal", "Terminal", "terminal"],
         ["tunnels", "Tunnels", "tunnel"],
         ["api", "API", "zap"],
+        ["db", "Database", "database"],
+        ["macro", "Macro", "play"],
         ["tools", "Công cụ mạng", "radio"],
         ["settings", "Cài đặt", "settings"],
       ] as const
@@ -121,8 +130,22 @@ export default function CommandPalette({ goto }: { goto: (page: "terminal" | "tu
         },
       })),
     );
-    return [...pages, ...sess, ...tuns, ...reqs];
-  }, [sessions, tunnels, statuses, workspaces, goto]);
+    const macs: Item[] = macros.map((m) => ({
+      key: "m:" + m.id,
+      icon: "play" as IconName,
+      title: "Chạy macro " + m.name,
+      sub: m.targets.length + " server · chạy nền",
+      group: "Macro",
+      run: async () => {
+        close();
+        goto("macro");
+        const v = await askVars(m);
+        if (!v || !m.targets.length) return;
+        runBackground(m, v.vars, v.secrets, (msg) => confirmDialog({ title: m.name, message: msg, okText: "Tiếp tục" }));
+      },
+    }));
+    return [...pages, ...sess, ...tuns, ...reqs, ...macs];
+  }, [sessions, tunnels, statuses, workspaces, macros, goto]);
 
   const shown = useMemo(() => {
     const query = q.trim().toLowerCase();

@@ -8,6 +8,9 @@ import { termTheme } from "./termThemes";
 import { writeMulti } from "./multiExec";
 import { attachHighlight, attachLinks } from "./termExtras";
 import { createZmodem } from "./zmodem";
+import { emitTermInput, emitTermOutput } from "./termBus";
+import ServerStats from "./ServerStats";
+import { useSettings } from "../../lib/settings";
 import Icon from "../../ui/Icon";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
@@ -52,6 +55,7 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const [searching, setSearching] = useState(false);
+  const settings = useSettings();
   // Callbacks and status read from long-lived xterm handlers.
   const live = useRef({ tab, onStatus, onReconnect, onCwd });
   // Keystrokes typed while still connecting, sent once the connection is up.
@@ -150,6 +154,7 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
     term.onData((data) => {
       const status = live.current.tab.status;
       if (connected.current) {
+        emitTermInput(id, data);
         api.termWrite(id, data).catch(() => {});
         writeMulti(id, data, (other, d) => api.termWrite(other, d).catch(() => {}));
         // A command was entered: the folder may have changed (cd), check soon.
@@ -240,7 +245,10 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
       kind === "ssh"
         ? createZmodem(id, (d) => term.write(d), (text) => term.write(`\r\n\x1b[36m[${text}]\x1b[0m\r\n`))
         : null;
-    const write = (d: Uint8Array) => (zm ? zm.consume(d) : term.write(d));
+    const write = (d: Uint8Array) => {
+      emitTermOutput(id, d);
+      return zm ? zm.consume(d) : term.write(d);
+    };
     const opening =
       kind === "local"
         ? api.openLocal(id, tab.shell, term.cols, term.rows, write)
@@ -296,16 +304,22 @@ export default function TerminalView({ tab, slot, focused, onStatus, onReconnect
     if (focused && slot) requestAnimationFrame(() => termRef.current?.focus());
   }, [focused, slot]);
 
-  return searching
+  const showStats = settings.termStats && tab.kind === "ssh" && tab.status === "connected";
+  return searching || showStats
     ? createPortal(
-        <TermSearch
-          addon={searchRef.current!}
-          onClose={() => {
-            setSearching(false);
-            searchRef.current?.clearDecorations();
-            termRef.current?.focus();
-          }}
-        />,
+        <>
+          {searching && (
+            <TermSearch
+              addon={searchRef.current!}
+              onClose={() => {
+                setSearching(false);
+                searchRef.current?.clearDecorations();
+                termRef.current?.focus();
+              }}
+            />
+          )}
+          {showStats && <ServerStats id={tab.id} active={!!slot} />}
+        </>,
         host.current,
       )
     : null;

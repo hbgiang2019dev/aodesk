@@ -11,10 +11,19 @@ import LocalPanel from "../files/LocalPanel";
 import TerminalView from "./TerminalView";
 import { ask } from "../../ui/Prompt";
 import { openMenu } from "../../ui/ContextMenu";
+import { closeTabItems } from "../../ui/tabMenu";
 import { getSettings, parseDelay, saveSettings, Snippet, useSettings } from "../../lib/settings";
 import { multiExec } from "./multiExec";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import SnippetsDialog from "./SnippetsDialog";
+import DockerPanel from "./DockerPanel";
+import { lineCapture, onTermInput, waitForOutput } from "./termBus";
+import { addHistory } from "./history";
+import HistoryDialog from "./HistoryDialog";
+import { watchTriggers } from "./triggers";
+import { fill, loadMacros, Macro, newMacro, parseScript, saveMacros } from "../macros/macroScript";
+import { MACRO_TERMINAL_EVENT, MacroTerminalRequest } from "../macros/runner";
+import { askVars } from "../macros/askVars";
 import { ConfigDialog, ImportDialog } from "../sessions/SessionImport";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { DragState, DropTarget, PaneCtx, PaneLayout } from "./PaneLayout";
@@ -197,6 +206,14 @@ export default function TerminalPage() {
       return { on: true, ids };
     });
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [docker, setDocker] = useState<{ id: string; title: string } | null>(null);
+  const [historyFor, setHistoryFor] = useState<{ id: string; key: string; title: string } | null>(null);
+  const [macros, setMacros] = useState<Macro[]>([]);
+  const [macroRun, setMacroRun] = useState<{ name: string; line: number; cancel: boolean } | null>(null);
+  const macroRunRef = useRef(macroRun);
+  macroRunRef.current = macroRun;
+  const macroCancel = useRef(false);
+  const [recording, setRecording] = useState<{ tabId: string; lines: string[] } | null>(null);
   const [importing, setImporting] = useState<{ title: string; folder: string; scan: () => Promise<ImportCandidate[]> } | null>(null);
   const [configMode, setConfigMode] = useState<"export" | "import" | null>(null);
 
@@ -310,6 +327,8 @@ export default function TerminalPage() {
   const paneGroups = listGroups(layout);
   const focused = paneGroups.find((g) => g.id === focusId) ?? paneGroups[0];
   const active = tabs.find((t) => t.id === focused.active) ?? null;
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   /** Adds a new tab to the focused pane. */
   function place(tabId: string, groupId?: string) {
@@ -516,9 +535,130 @@ export default function TerminalPage() {
     }
   }
 
-  function snippetMenu(e: React.MouseEvent) {
+  /** Types a macro into the focused tab (or the multi-exec tabs); # expect waits for their output. */
+  async function runMacroInTabs(m: Macro, vars: Record<string, string>) {
+    const ids = multi.on ? multi.ids : active ? [active.id] : [];
+    const targets = tabsRef.current.filter((t) => ids.includes(t.id) && t.status === "connected");
+    if (targets.length === 0) return setError("Chưa có tab nào đang kết nối để chạy macro. Mở session trước, hoặc dùng \"Chạy nền\" ở trang Macro.");
+    if (macroRunRef.current) return setError("Đang chạy một macro khác trong terminal.");
+    const { steps } = parseScript(m.script);
+    const state = { name: m.name, line: 0, cancel: false };
+    macroCancel.current = false;
+    setMacroRun(state);
+    const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+    try {
+      for (const st of steps) {
+        if (macroCancel.current) break;
+        state.line = st.line;
+        setMacroRun({ ...state });
+        if (st.type === "cmd") {
+          const text = fill(st.text, vars).replace(/\r?\n/g, "\r");
+          targets.forEach((t) => api.termWrite(t.id, text + "\r").catch(() => {}));
+          // Give the shell a moment between lines, like typing.
+          await wait(150);
+        } else if (st.type === "wait") await wait(st.ms);
+        else if (st.type === "expect") {
+          // Output may already be there: watch from the last command on, including what's arriving.
+          await Promise.all(targets.map((t) => waitForOutput(t.id, new RegExp(st.pattern, "m"), st.timeoutMs, () => macroCancel.current)));
+        } else if (st.type === "confirm") {
+          if (!(await confirmDialog({ title: m.name, message: fill(st.message, vars), okText: "Tiếp tục" }))) break;
+        }
+      }
+    } catch (e) {
+      setError(`Macro "${m.name}" dừng ở dòng ${state.line}: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setMacroRun(null);
+    }
+  }
+  const runMacroRef = useRef(runMacroInTabs);
+  runMacroRef.current = runMacroInTabs;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<MacroTerminalRequest>).detail;
+      // The page was just shown: let the focused tab settle first.
+      window.setTimeout(() => runMacroRef.current(d.macro, d.vars), 100);
+    };
+    window.addEventListener(MACRO_TERMINAL_EVENT, on);
+    return () => window.removeEventListener(MACRO_TERMINAL_EVENT, on);
+  }, []);
+
+  // Recording: lines typed in one tab become a macro.
+  useEffect(() => {
+    if (!recording) return;
+    let buf = "";
+    return onTermInput(recording.tabId, (data) => {
+      if (data.startsWith("\x1b")) return; // arrows, function keys
+      for (const ch of data) {
+        if (ch === "\r") {
+          const line = buf;
+          buf = "";
+          if (line.trim()) setRecording((r) => (r ? { ...r, lines: [...r.lines, line] } : r));
+        } else if (ch === "\x7f" || ch === "\b") buf = buf.slice(0, -1);
+        else if (ch === "\x03" || ch === "\x15") buf = "";
+        else if (ch >= " ") buf += ch;
+      }
+    });
+  }, [recording?.tabId]);
+
+  // Command history per session, and output triggers, for every connected tab.
+  const liveTabs = tabs.filter((t) => t.status === "connected").map((t) => t.id).join(",");
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    for (const t of tabsRef.current.filter((x) => x.status === "connected")) {
+      const key = t.sessionId ?? "local";
+      offs.push(onTermInput(t.id, lineCapture((line) => addHistory(key, line))));
+      offs.push(watchTriggers(t.id, () => tabsRef.current.find((x) => x.id === t.id)?.title ?? ""));
+    }
+    return () => offs.forEach((f) => f());
+  }, [liveTabs]);
+  const openHistory = () => {
+    const a = activeRef.current;
+    if (a) setHistoryFor({ id: a.id, key: a.sessionId ?? "local", title: a.title });
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        openHistory();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function stopRecording() {
+    const rec = recording;
+    setRecording(null);
+    if (!rec || !rec.lines.length) return;
+    const tab = tabsRef.current.find((t) => t.id === rec.tabId);
+    const name = await ask({ title: `Lưu macro (${rec.lines.length} lệnh)`, label: "Tên macro", initial: "Macro " + new Date().toLocaleString("vi-VN") });
+    if (!name) return;
+    const m: Macro = {
+      ...newMacro(),
+      name,
+      script: "# Ghi từ terminal. Lệnh dùng Tab để gợi ý có thể chưa đúng, hãy kiểm tra lại.\n" + rec.lines.join("\n") + "\n",
+      targets: tab?.sessionId ? [tab.sessionId] : [],
+    };
+    await saveMacros([...(await loadMacros()), m]);
+    setError(`Đã lưu macro "${name}". Mở trang Macro để sửa hoặc chạy.`);
+  }
+
+  async function snippetMenu(e: React.MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const list = await loadMacros().catch(() => macros);
+    setMacros(list);
     openMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault: () => {} }, [
+      ...list.map((m, i) => ({
+        label: "▶ Macro: " + m.name,
+        separator: i === 0,
+        onClick: async () => {
+          const v = await askVars(m);
+          if (v) runMacroInTabs(m, v.vars);
+        },
+      })),
+      recording
+        ? { label: `⏹ Dừng ghi macro (${recording.lines.length} lệnh)`, separator: true, onClick: stopRecording }
+        : { label: "⏺ Ghi macro từ tab này", separator: true, disabled: !active || active.status !== "connected", onClick: () => active && setRecording({ tabId: active.id, lines: [] }) },
       ...settings.snippets.map((s) => ({ label: s.name || s.command, onClick: () => sendSnippet(s) })),
       ...(settings.snippets.length === 0 ? [{ label: "Chưa có snippet nào", disabled: true, onClick: () => {} }] : []),
       { label: "Quản lý snippets…", separator: true, onClick: () => setSnippetsOpen(true) },
@@ -568,7 +708,6 @@ export default function TerminalPage() {
     const tab = tabsRef.current.find((t) => t.id === id);
     if (!tab) return;
     const group = listGroups(layoutRef.current).find((g) => g.id === groupId);
-    const others = group?.tabs.filter((t) => t !== id) ?? [];
     const session = sessions.find((s) => s.id === tab.sessionId);
     openMenu(e, [
       { label: "Đổi tên…", onClick: () => renameTab(id) },
@@ -589,13 +728,13 @@ export default function TerminalPage() {
         label: multi.on && multi.ids.includes(id) ? "Không gửi lệnh chung cho tab này" : "Gửi lệnh chung cho tab này",
         onClick: () => toggleMultiTab(id),
       },
-      { label: "Đóng", separator: true, danger: true, onClick: () => closeTab(id) },
-      {
-        label: "Đóng các tab khác trong khung",
-        disabled: others.length === 0,
-        danger: true,
-        onClick: () => others.forEach(closeTab),
-      },
+      ...closeTabItems(group?.tabs ?? [id], id, (ids) => ids.forEach(closeTab), {
+        label: "Đóng các tab đã ngắt kết nối",
+        ids: (group?.tabs ?? []).filter((x) => {
+          const s = tabsRef.current.find((t) => t.id === x)?.status;
+          return s !== "connected" && s !== "connecting";
+        }),
+      }),
     ]);
   }
 
@@ -876,9 +1015,25 @@ export default function TerminalPage() {
           >
             <Icon name="radio" size={15} />
           </button>
-          <button className="icon-btn" title="Snippets: lệnh lưu sẵn" onClick={snippetMenu}>
+          <button className={"icon-btn" + (recording ? " recording" : "")} title={recording ? `Đang ghi macro (${recording.lines.length} lệnh): bấm để dừng` : "Snippets & macro"} onClick={snippetMenu}>
             <Icon name="code" size={15} />
           </button>
+          <button className="icon-btn" title="Lịch sử lệnh của session (Ctrl+Shift+H)" disabled={!active} onClick={openHistory}>
+            ⟲
+          </button>
+          <button
+            className="icon-btn docker-btn"
+            title="Docker trên server của tab đang chọn"
+            disabled={!active || active.kind !== "ssh" || active.status !== "connected"}
+            onClick={() => active && setDocker({ id: active.id, title: active.title })}
+          >
+            🐳
+          </button>
+          {macroRun && (
+            <button className="macro-running" title="Bấm để dừng macro" onClick={() => (macroCancel.current = true)}>
+              ▶ {macroRun.name} · dòng {macroRun.line} ■
+            </button>
+          )}
           <span className="tb-sep" />
           {PRESETS.map((p) => (
             <button key={p.id} className="icon-btn" title={p.label} onClick={() => setLayout(arrange(layoutRef.current, p.id))}>
@@ -926,6 +1081,18 @@ export default function TerminalPage() {
         />
       )}
       {configMode && <ConfigDialog mode={configMode} onClose={() => setConfigMode(null)} onImported={reload} />}
+      {historyFor && (
+        <HistoryDialog
+          hkey={historyFor.key}
+          title={historyFor.title}
+          onClose={() => setHistoryFor(null)}
+          onPick={(cmd, run) => {
+            api.termWrite(historyFor.id, cmd + (run ? "\r" : "")).catch(() => {});
+            setHistoryFor(null);
+          }}
+        />
+      )}
+      {docker && <DockerPanel tabId={docker.id} title={docker.title} onClose={() => setDocker(null)} />}
       {snippetsOpen && (
         <SnippetsDialog
           snippets={settings.snippets}

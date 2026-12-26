@@ -1,6 +1,6 @@
 [package]
 name = "aotun"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
 
 [lib]
@@ -36,10 +36,15 @@ base64 = "0.22"
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 native-tls = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# SSH key generation (same version russh uses).
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "getrandom", "ed25519", "rsa", "encryption"] }
+# Database client: MySQL / MariaDB, PostgreSQL, SQLite.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-native-tls", "mysql", "postgres", "sqlite", "chrono", "rust_decimal", "uuid", "json"] }
 # Serial (COM) terminals.
 serialport = { version = "4", default-features = false }
 tauri-plugin-notification = "2"
 tauri-plugin-process = "2"
+oracle = "0.6"
 
 [target."cfg(windows)".dependencies]
 # PuTTY sessions are read from the registry.

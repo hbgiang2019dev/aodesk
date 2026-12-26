@@ -454,11 +454,13 @@ pub fn import_sessions(app: AppHandle, candidates: Vec<ImportCandidate>) -> Resu
 
 // ---------------- Whole configuration ----------------
 
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 6] = [
     ("sessions", "sessions.json"),
     ("folders", "folders.json"),
     ("tunnels", "tunnels.json"),
     ("apiWorkspaces", "api_workspaces.json"),
+    ("dbConnections", "db_connections.json"),
+    ("macros", "macros.json"),
 ];
 
 fn strip_secrets(v: &mut Value) {
@@ -488,7 +490,7 @@ pub fn export_config(
     );
     for (key, file) in FILES {
         let mut items: Vec<Value> = store::load(&app, file)?;
-        if !include_secrets && (key == "sessions" || key == "tunnels") {
+        if !include_secrets && (key == "sessions" || key == "tunnels" || key == "dbConnections") {
             items.iter_mut().for_each(strip_secrets);
         }
         doc.insert(key.into(), Value::Array(items));

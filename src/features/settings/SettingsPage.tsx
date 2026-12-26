@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import SecurityCard from "./KnownHosts";
 import SyncCard from "./SyncCard";
+import SshKeysCard from "./SshKeysCard";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { DEFAULT_UPDATE_URL, getSettings, saveSettings, useSettings } from "../../lib/settings";
@@ -137,6 +138,7 @@ export default function SettingsPage() {
       </section>
 
       <SecurityCard />
+      <SshKeysCard />
       <SyncCard />
 
       <section className="card">
@@ -290,6 +292,40 @@ export default function SettingsPage() {
             <input value={s.termHighlightWords} placeholder="vd: Exception, 500, user_id" onChange={(e) => saveSettings({ termHighlightWords: e.target.value })} />
           </label>
         )}
+        <div className="field">
+          <span>Trigger: khi output khớp biểu thức thì thông báo Windows hoặc tự gõ trả lời</span>
+          {s.triggers.map((t, i) => {
+            const set = (p: Partial<typeof t>) => saveSettings({ triggers: s.triggers.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+            let bad = false;
+            try {
+              new RegExp(t.pattern);
+            } catch {
+              bad = true;
+            }
+            return (
+              <div className="row trigger-row" key={t.id}>
+                <input type="checkbox" checked={t.enabled} onChange={(e) => set({ enabled: e.target.checked })} title="Bật" />
+                <input className={"mono grow" + (bad ? " invalid" : "")} value={t.pattern} placeholder="regex, vd: OutOfMemory|FATAL" onChange={(e) => set({ pattern: e.target.value })} />
+                <select value={t.action} onChange={(e) => set({ action: e.target.value as "notify" | "send" })}>
+                  <option value="notify">Thông báo</option>
+                  <option value="send">Gõ trả lời</option>
+                </select>
+                {t.action === "send" && <input className="mono" style={{ width: 140 }} value={t.text} placeholder="vd: y" onChange={(e) => set({ text: e.target.value })} />}
+                <button onClick={() => saveSettings({ triggers: s.triggers.filter((_, j) => j !== i) })}>×</button>
+              </div>
+            );
+          })}
+          <div className="row">
+            <button onClick={() => saveSettings({ triggers: [...s.triggers, { id: Math.random().toString(36).slice(2), pattern: "", action: "notify", text: "", enabled: true }] })}>
+              + Trigger
+            </button>
+            <span className="muted small">Áp dụng cho mọi tab; mỗi trigger chạy tối đa 1 lần / 3 giây. Cẩn thận với "Gõ trả lời" trên server production.</span>
+          </div>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={s.termStats} onChange={(e) => saveSettings({ termStats: e.target.checked })} />
+          Hiện CPU, RAM, ổ đĩa, load của server ở góc tab SSH (Linux, cập nhật mỗi 5 giây)
+        </label>
 
         <label className="check">
           Tự ghi log mọi terminal vào thư mục

@@ -6,6 +6,9 @@
 //! - `http`: the API client (Postman-like)
 
 mod config;
+mod db;
+mod macros;
+mod redis;
 mod desktop;
 mod http;
 mod ssh;
@@ -87,6 +90,9 @@ pub fn run() {
         .manage(http::HttpState::default())
         .manage(desktop::nettools::NetRuns::default())
         .manage(websocket::Sockets::default())
+        .manage(db::Databases::default())
+        .manage(redis::RedisConns::default())
+        .manage(macros::MacroShells::default())
         .setup(|app| {
             ssh::hostkey::init(app.handle());
             config::store::migrate_secrets(app.handle());
@@ -172,6 +178,32 @@ pub fn run() {
             desktop::rdp::open_rdp,
             desktop::rdp::open_vnc,
             remote_term::serial_ports,
+            ssh::ssh_side_exec,
+            ssh::keys::ssh_keys_list,
+            ssh::keys::ssh_key_generate,
+            ssh::keys::ssh_key_install,
+            macros::macros_load,
+            macros::macros_save,
+            macros::macro_shell_open,
+            macros::macro_shell_run,
+            macros::macro_shell_close,
+            redis::redis_open,
+            redis::redis_close,
+            redis::redis_cmd,
+            redis::redis_split,
+            db::db_load,
+            db::db_save,
+            db::db_open,
+            db::db_close,
+            db::db_test,
+            db::db_query,
+            db::db_databases,
+            db::db_tables,
+            db::db_columns,
+            db::db_ddl,
+            db::db_routines,
+            db::db_schemas,
+            db::db_routine_ddl,
             websocket::ws_connect,
             websocket::ws_send,
             websocket::ws_close,

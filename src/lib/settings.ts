@@ -19,6 +19,16 @@ export function parseDelay(line: string): number | null {
   return m[2]?.toLowerCase() === "ms" ? n : n * 1000;
 }
 
+export interface Trigger {
+  id: string;
+  /** Regular expression tested on terminal output (colours removed). */
+  pattern: string;
+  action: "notify" | "send";
+  /** "send": text typed (Enter added). */
+  text: string;
+  enabled: boolean;
+}
+
 /** App preferences stored in the webview's localStorage. */
 export interface Settings {
   /** Seconds between automatic reconnect attempts of SSH tabs; 0 disables it. */
@@ -51,6 +61,10 @@ export interface Settings {
   updateAutoCheck: boolean;
   /** Colour words like ERROR / WARN / OK in terminal output. */
   termHighlight: boolean;
+  /** CPU / RAM / disk bar in SSH tabs. */
+  termStats: boolean;
+  /** Output patterns that notify or answer automatically. */
+  triggers: Trigger[];
   /** Extra words to colour (comma separated), shown in the accent colour. */
   termHighlightWords: string;
   /** Configuration file in a synced folder (OneDrive…), exported without passwords. */
@@ -86,6 +100,8 @@ const DEFAULTS: Settings = {
   theme: "system",
   sftpSort: { key: "name", desc: false },
   termHighlight: true,
+  termStats: true,
+  triggers: [],
   termHighlightWords: "",
   syncFile: "",
   syncAuto: false,

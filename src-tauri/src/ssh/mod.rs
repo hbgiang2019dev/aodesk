@@ -1,6 +1,7 @@
 //! SSH: connecting (with jump hosts and agents), interactive shells, SFTP and tunnels.
 
 pub mod hostkey;
+pub mod keys;
 pub mod sftp;
 pub mod tunnel;
 
@@ -470,6 +471,16 @@ pub async fn open_ssh(
     Ok(())
 }
 
+/// Connects to a saved session with its saved credentials (its tunnels started first), for
+/// connections that can't ask for a password (database client).
+pub async fn connect_saved(app: &AppHandle, id: &str) -> Result<client::Handle<Client>, String> {
+    let cfg = sessions::find(app, id)?;
+    for t in &cfg.tunnels {
+        tunnel::ensure_running(app, t).await?;
+    }
+    connect_jump(app, id, Vec::new()).await.map_err(|e| e.replacen("Jump host", "Session SSH", 1))
+}
+
 /// Connects to saved session `id` as a jump host (itself possibly behind another jump host),
 /// using its saved credentials. `chain` holds the sessions already on the path, to catch loops.
 fn connect_jump<'a>(
@@ -522,6 +533,33 @@ fn cwd_script(pid: u32) -> String {
          echo 'không đọc được /proc/{pid}/cwd (server không phải Linux, hoặc thiếu readlink/lsof)' >&2; exit 1"
     );
     format!("sh -c {}", sh_quote(&script))
+}
+
+/// Runs `command` on a side channel of SSH tab `id` (server stats, Docker…): (output, exit code).
+#[tauri::command]
+pub async fn ssh_side_exec(state: State<'_, AppState>, id: String, command: String, timeout_ms: Option<u64>) -> Result<(String, i32), String> {
+    let handle = state.ssh.lock().unwrap().get(&id).cloned().ok_or("Tab chưa kết nối SSH")?;
+    let query = async {
+        let mut channel = handle.channel_open_session().await?;
+        channel.exec(true, command.as_bytes()).await?;
+        let mut out = Vec::new();
+        let mut code = -1;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => out.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = channel.close().await;
+        Ok::<_, russh::Error>((out, code))
+    };
+    let (out, code) = tokio::time::timeout(Duration::from_millis(timeout_ms.unwrap_or(15000)), query)
+        .await
+        .map_err(|_| "hết thời gian chờ server trả lời".to_string())?
+        .map_err(|e| format!("không mở được kênh phụ: {e}"))?;
+    Ok((String::from_utf8_lossy(&out).into_owned(), code))
 }
 
 /// Current working directory of the shell in SSH tab `id`, read on a side channel.
